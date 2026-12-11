@@ -13,7 +13,14 @@ import android.view.WindowManager;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
- private static final String CID="b9664613a07c4969985249ce733285d1", REDIRECT="http://127.0.0.1:8888/callback";
+ private static final String CID="b9664613a07c4969985249ce733285d1";
+ // ===== Spotify QR pairing relay - SET BEFORE COMMITTING =====
+ // Kevin deploys relay/worker.js to Cloudflare and registers
+ // RELAY_BASE + "/callback" as a Redirect URI in the Spotify developer
+ // dashboard; then replace this placeholder with the real worker URL
+ // (no trailing slash), e.g. "https://time-fm-pairing.<subdomain>.workers.dev".
+ private static final String RELAY_BASE="https://time-fm.kevin-serrano22.workers.dev";
+ private static final String REDIRECT=RELAY_BASE+"/callback";
  private volatile String access="",refresh=""; private volatile long expires=0;
  private WebView webView;
  // All network work runs on this executor so the dashboard's JavaScript thread
@@ -28,18 +35,48 @@ public class MainActivity extends Activity {
  int status=c.getResponseCode();if(status==204)return "{}";if(status<200||status>=300)throw new Exception("HTTP "+status);
  try(java.io.InputStream i=c.getInputStream();java.io.ByteArrayOutputStream o=new java.io.ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=i.read(b))!=-1){o.write(b,0,n);if(o.size()>2000000)throw new Exception("Response too large");}return o.toString("UTF-8");}}finally{c.disconnect();}}
  private synchronized void tokens(String body)throws Exception{org.json.JSONObject j=new org.json.JSONObject(request("https://accounts.spotify.com/api/token","POST",body,null));access=j.getString("access_token");refresh=j.optString("refresh_token",refresh);expires=System.currentTimeMillis()+1000L*j.optInt("expires_in",3600)-60000;getPreferences(0).edit().putString("refresh",refresh).apply();}
- private volatile String loginStatus="Connect Spotify";private volatile boolean logging=false;
- private void login(){if(logging)return;logging=true;new Thread(()->{try(java.net.ServerSocket server=new java.net.ServerSocket(8888,1,java.net.InetAddress.getByName("127.0.0.1"))){server.setSoTimeout(180000);String verifier=random(),state=random();String challenge=android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(verifier.getBytes("UTF-8")),11);
- String url="https://accounts.spotify.com/authorize?client_id="+CID+"&response_type=code&redirect_uri="+enc(REDIRECT)+"&code_challenge_method=S256&code_challenge="+challenge+"&state="+state+"&scope="+enc("user-read-playback-state user-read-currently-playing user-modify-playback-state");
- loginStatus="Finish login in TV browser";runOnUiThread(()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){loginStatus="No browser available";}});
- try(java.net.Socket socket=server.accept()){socket.setSoTimeout(10000);java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream()));String line=reader.readLine();if(line==null||!line.startsWith("GET /callback?"))throw new Exception("Invalid callback");Uri u=Uri.parse("http://127.0.0.1:8888"+line.split(" ")[1]);if(!state.equals(u.getQueryParameter("state"))||u.getQueryParameter("code")==null)throw new Exception("Authorization denied");tokens("grant_type=authorization_code&client_id="+CID+"&redirect_uri="+enc(REDIRECT)+"&code_verifier="+enc(verifier)+"&code="+enc(u.getQueryParameter("code")));byte[] msg="Spotify connected. Return to KANKAN.".getBytes("UTF-8");socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "+msg.length+"\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));socket.getOutputStream().write(msg);loginStatus="Connected";}
- }catch(Exception e){loginStatus="Login failed; try again";}finally{logging=false;}}).start();}
+ private volatile String loginStatus="Connect Spotify";
+ // QR pairing state. The PKCE verifier and the state nonce never leave the
+ // TV; the relay only ever holds the one-time authorization code.
+ private volatile String pairVerifier="",pairNonce="";private volatile long pairExpires=0;
+ private String random16(){byte[] b=new byte[16];new java.security.SecureRandom().nextBytes(b);return android.util.Base64.encodeToString(b,11);}
+ // Start a pairing attempt: fresh verifier/challenge + pairingId/nonce.
+ // Returns JSON for the dashboard to build the QR authorize URL and poll
+ // the relay. State format (relay contract): pairingId + "." + nonce,
+ // each 22 chars of base64url (16 random bytes).
+ private String pairingStart()throws Exception{
+ String verifier=random(),pairingId=random16(),nonce=random16();
+ String challenge=android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(verifier.getBytes("UTF-8")),11);
+ pairVerifier=verifier;pairNonce=nonce;pairExpires=System.currentTimeMillis()+300000;
+ loginStatus="Scan the QR code with your phone";
+ org.json.JSONObject j=new org.json.JSONObject();
+ j.put("clientId",CID);j.put("redirectUri",REDIRECT);j.put("relayBase",RELAY_BASE);
+ j.put("pairingId",pairingId);j.put("state",pairingId+"."+nonce);j.put("challenge",challenge);
+ j.put("scope","user-read-playback-state user-read-currently-playing user-modify-playback-state");
+ return j.toString();}
+ // Finish pairing with the code relayed from the phone. Validates the
+ // nonce and expiry, exchanges code + verifier directly with Spotify,
+ // and clears the pairing state (single-use) either way.
+ private synchronized String pairingFinish(String json)throws Exception{
+ org.json.JSONObject in=new org.json.JSONObject(json);
+ String code=in.optString("code",""),nonce=in.optString("nonce","");
+ String verifier=pairVerifier,expectedNonce=pairNonce;long expiresAt=pairExpires;
+ pairVerifier="";pairNonce="";pairExpires=0;
+ if(verifier.isEmpty()||expectedNonce.isEmpty())throw new Exception("Pairing expired - try again");
+ if(System.currentTimeMillis()>expiresAt)throw new Exception("Pairing expired - try again");
+ if(!expectedNonce.equals(nonce))throw new Exception("Pairing verification failed - try again");
+ if(code.isEmpty())throw new Exception("Authorization denied");
+ tokens("grant_type=authorization_code&client_id="+CID+"&redirect_uri="+enc(REDIRECT)+"&code_verifier="+enc(verifier)+"&code="+enc(code));
+ loginStatus="Connected";
+ return "{\"connected\":true}";}
+ private void pairingCancel(){pairVerifier="";pairNonce="";pairExpires=0;
+ if(refresh.isEmpty())loginStatus="Connect Spotify";}
  private synchronized String player(String action){try{if(refresh.isEmpty())return "{\"error\":\"Connect Spotify\"}";if(System.currentTimeMillis()>=expires)tokens("grant_type=refresh_token&client_id="+CID+"&refresh_token="+enc(refresh));String base="https://api.spotify.com/v1/me/player";switch(action){case "state":return request(base,"GET",null,access);case "play":case "pause":return request(base+"/"+action,"PUT",null,access);case "next":case "previous":return request(base+"/"+action,"POST",null,access);default:return "{}";}}catch(Exception e){return "{\"error\":\"Spotify request failed\"}";}}
  // Native data fetch, restricted to approved API domains. Runs on the network
  // executor; throws with a readable message on any failure.
  private String fetchData(String url)throws Exception{
  java.net.URL u=new java.net.URL(url);String h=u.getHost();
- if(!"https".equals(u.getProtocol())||!"api.adsb.lol".equals(h))throw new Exception("Blocked: domain not approved");
+ if(!"https".equals(u.getProtocol())||(!"api.adsb.lol".equals(h)&&!"opendata.adsb.fi".equals(h)&&!"feeds.npr.org".equals(h)&&!"www.wthr.com".equals(h)))throw new Exception("Blocked: domain not approved");
  javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(8000);c.setRequestProperty("User-Agent","KANKAN Dashboard/3.0");
  try{int status=c.getResponseCode();if(status<200||status>=300)throw new Exception("Feed returned HTTP "+status);
  try(java.io.InputStream in=c.getInputStream();java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){out.write(b,0,n);if(out.size()>2000000)throw new Exception("Feed response too large");}return out.toString("UTF-8");}}finally{c.disconnect();}}
@@ -49,14 +86,23 @@ public class MainActivity extends Activity {
  String js="window.__kankanCallback&&window.__kankanCallback("+org.json.JSONObject.quote(callbackId)+","+ok+","+org.json.JSONObject.quote(payload==null?"":payload)+")";
  main.post(()->{if(webView!=null)webView.evaluateJavascript(js,null);});}
  @Override public void onCreate(Bundle b){super.onCreate(b);refresh=getPreferences(0).getString("refresh","");
+ if(!refresh.isEmpty())loginStatus="Connected";
  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
  getWindow().getDecorView().setSystemUiVisibility(5894);
  WebView w=new WebView(this);webView=w;w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);
  w.setFocusable(true);w.setFocusableInTouchMode(true);
  w.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){if("https".equals(r.getUrl().getScheme()) && "open.spotify.com".equals(r.getUrl().getHost())){try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){android.widget.Toast.makeText(MainActivity.this,"Open Spotify on your TV to search for this song",1).show();}return true;}return true;}});
  w.addJavascriptInterface(new Object(){
- @android.webkit.JavascriptInterface public void connect(){login();}
  @android.webkit.JavascriptInterface public String status(){return loginStatus;}
+ // QR pairing: async like the rest of the bridge; results arrive via
+ // window.__kankanCallback. The old external-browser login is gone.
+ @android.webkit.JavascriptInterface public void pairingStart(String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,MainActivity.this.pairingStart());}
+ catch(Exception e){deliver(callbackId,false,"Could not start pairing - try again");}});}
+ @android.webkit.JavascriptInterface public void pairingFinish(String json,String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,MainActivity.this.pairingFinish(json));}
+ catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Pairing failed - try again":e.getMessage());}});}
+ @android.webkit.JavascriptInterface public void pairingCancel(){MainActivity.this.pairingCancel();}
  // Async: returns immediately; result arrives via window.__kankanCallback.
  @android.webkit.JavascriptInterface public void spotifyAsync(String action,String callbackId){
  network.execute(()->deliver(callbackId,true,player(action)));}
