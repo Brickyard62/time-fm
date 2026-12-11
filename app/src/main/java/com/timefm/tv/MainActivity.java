@@ -89,7 +89,7 @@ public class MainActivity extends Activity {
  if(!refresh.isEmpty())loginStatus="Connected";
  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
  getWindow().getDecorView().setSystemUiVisibility(5894);
- WebView w=new WebView(this);webView=w;w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);
+ WebView w=new WebView(this);webView=w;w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);w.getSettings().setDefaultTextEncodingName("UTF-8");
  w.setFocusable(true);w.setFocusableInTouchMode(true);
  w.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){if("https".equals(r.getUrl().getScheme()) && "open.spotify.com".equals(r.getUrl().getHost())){try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){android.widget.Toast.makeText(MainActivity.this,"Open Spotify on your TV to search for this song",1).show();}return true;}return true;}});
  w.addJavascriptInterface(new Object(){
