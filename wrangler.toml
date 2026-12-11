@@ -1,0 +1,7 @@
+name = "time-fm-pairing"
+main = "relay/worker.js"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "PAIRING"
+id = "1621cea674aa447e82f1f70542ce26f2"
