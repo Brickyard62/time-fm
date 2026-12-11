@@ -1,18 +1,491 @@
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 *{box-sizing:border-box}body{margin:0;background:#090d13;color:#f5f3ef;font-family:Arial,sans-serif;overflow:hidden}header{display:flex;justify-content:space-between;padding:3vh 4vw;color:#d9b777;font-size:2vw;letter-spacing:.12em}#weather{text-align:right;letter-spacing:0}main{text-align:center}#clock{font-size:12vw;font-weight:200;line-height:1;letter-spacing:-.05em}#ampm{font-size:2.5vw;color:#d9b777}#date{font-size:2vw;color:#aab8cb}.panels{display:grid;grid-template-columns:1fr .8fr 1fr;gap:1.5vw;margin:3vh 4vw}.panel{background:#131b24;border-radius:10px;padding:1vw;min-width:0;height:38vh;overflow:hidden}.label{color:#d9b777;font-size:1.2vw;letter-spacing:.1em;margin-bottom:1vh}.map{width:100%;height:29vh;object-fit:contain;background:#101820}.music{display:flex;flex-direction:column;align-items:center;gap:1vh}#art{width:13vh;height:13vh;object-fit:contain;background:#252b33}#song{font-size:1.5vw}a{color:#1ed760;font-size:1.2vw;text-decoration:none}a:focus{outline:3px solid white}footer{position:absolute;bottom:0;width:100%;display:flex;background:#17212e;padding:2vh 3vw;gap:2vw;font-size:1.8vw;white-space:nowrap}#league{color:#d9b777;font-weight:bold;z-index:1;background:#17212e} .track{flex:1;overflow:hidden}#ticker{display:inline-flex;width:max-content;animation:scroll var(--duration,90s) linear infinite;will-change:transform}.batch{display:inline-flex;gap:2.5vw;padding-right:2.5vw}.game{display:inline-flex;gap:.7vw;align-items:center}.game b{color:#d9b777}@keyframes scroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}.small{font-size:1vw;color:#aab8cb}#flights{font-size:1.4vw;line-height:1.6;text-align:left}
-#radar{object-fit:fill;height:30vh}#flightmap{height:27vh;width:100%;position:relative;overflow:hidden;background:#17232c}#flightmap img{position:absolute;width:50%;height:50%}#flightmap svg{position:absolute;inset:0;width:100%;height:100%}#flightstatus{font-size:1vw}#art:not([src]){visibility:hidden} button{background:#202c36;color:white;border:1px solid #607080;border-radius:5px;padding:.3vh .6vw;font-size:1.2vw}button:focus{outline:3px solid #1ed760}.music{gap:.4vh}#art{height:11vh;width:11vh}</style></head><body><header><b>KANKAN FAMILY DASHBOARD</b><div id="weather">Noblesville, IN<br>Loading weather…</div></header><main><div><span id="clock"></span> <span id="ampm"></span></div><div id="date"></div><div class="panels"><section class="panel"><div class="label">NWS • INDIANAPOLIS RADAR</div><img id="radar" class="map" alt="Official Indianapolis radar unavailable"><div class="small">NOAA / NWS • KIND</div></section><section class="panel music"><div class="label">SPOTIFY • NOW PLAYING</div><img id="art" alt="Album art"><div id="song"></div><div id="progress" class="small"></div><div><button onclick="control('previous')">⏮</button> <button id="play" onclick="control(playing?'pause':'play')">▶</button> <button onclick="control('next')">⏭</button></div><button onclick="KankanData.connect()">Connect Spotify</button><a href="https://open.spotify.com/search/Billboard%20Hot%20100">Find Billboard Hot 100</a><div id="spstatus" class="small"></div></section><section class="panel"><div class="label">CENTRAL INDIANA AIR TRAFFIC</div><div class="small">IND • Indianapolis International<br>UMP • Indianapolis Metropolitan</div><div id="flightmap"></div><div id="flightstatus">Loading nearby aircraft…</div><div class="small">© OpenStreetMap contributors © CARTO</div></section></div></main><footer><span id="league">SPORTS</span><div class="track"><span id="ticker">Loading scores…</span></div></footer><script>
-function radar(){document.getElementById('radar').src='https://radar.weather.gov/ridge/standard/KIND_loop.gif?t='+Math.floor(Date.now()/300000)}radar();setInterval(radar,300000);
+#radar{object-fit:fill;height:30vh}#flightmap{height:27vh;width:100%;position:relative;overflow:hidden;background:#17232c}#flightmap img{position:absolute;width:50%;height:50%}#flightmap svg{position:absolute;inset:0;width:100%;height:100%}#flightstatus{font-size:1vw}#art:not([src]){visibility:hidden} button{background:#202c36;color:white;border:1px solid #607080;border-radius:5px;padding:.3vh .6vw;font-size:1.2vw}button:focus{outline:3px solid #1ed760}.music{gap:.4vh}#art{height:11vh;width:11vh}
+/* Phase 1 additions: version badge, diagnostics, stale-data notes. Existing design unchanged. */
+#version{color:#d9b777;font-size:1vw;align-self:center}#diagbtn{font-size:1vw;align-self:center}
+#diagnostics{position:fixed;inset:0;background:rgba(9,13,19,.94);z-index:10;display:none;padding:5vh 6vw}
+#diagnostics.open{display:block}
+#diagnostics h1{color:#d9b777;font-size:2.2vw;letter-spacing:.1em;margin:0 0 2vh}
+#diagnostics table{width:100%;border-collapse:collapse;font-size:1.3vw}
+#diagnostics td,#diagnostics th{padding:.8vh .6vw;border-bottom:1px solid #26313d;text-align:left;vertical-align:top}
+#diagnostics th{color:#d9b777;font-size:1.1vw;letter-spacing:.08em}
+#diagnostics .ok{color:#1ed760}#diagnostics .stale{color:#f6d078}#diagnostics .error{color:#ff7b72}
+#diagclose{margin-top:3vh;font-size:1.4vw;padding:.6vh 1.2vw}
+.stale-note{color:#f6d078}
+</style></head><body><header><b>KANKAN FAMILY DASHBOARD</b><div id="weather">Noblesville, IN<br>Loading weather…</div></header><main><div><span id="clock"></span> <span id="ampm"></span></div><div id="date"></div><div class="panels"><section class="panel"><div class="label">NWS • INDIANAPOLIS RADAR</div><img id="radar" class="map" alt="Official Indianapolis radar unavailable"><div class="small" id="radarcaption">NOAA / NWS • KIND</div></section><section class="panel music"><div class="label">SPOTIFY • NOW PLAYING</div><img id="art" alt="Album art"><div id="song"></div><div id="progress" class="small"></div><div><button type="button" onclick="control('previous')">⏮</button> <button type="button" id="play" onclick="control(playing?'pause':'play')">▶</button> <button type="button" onclick="control('next')">⏭</button></div><button type="button" onclick="KankanData.connect()">Connect Spotify</button><a href="https://open.spotify.com/search/Billboard%20Hot%20100">Find Billboard Hot 100</a><div id="spstatus" class="small"></div></section><section class="panel"><div class="label">CENTRAL INDIANA AIR TRAFFIC</div><div class="small">IND • Indianapolis International<br>UMP • Indianapolis Metropolitan</div><div id="flightmap"></div><div id="flightstatus">Loading nearby aircraft…</div><div class="small">© OpenStreetMap contributors © CARTO</div></section></div></main><footer><span id="league">SPORTS</span><div class="track"><span id="ticker">Loading scores…</span></div><span id="version"></span><button type="button" id="diagbtn" onclick="toggleDiagnostics()">Diagnostics</button></footer>
+<div id="diagnostics" role="dialog" aria-label="Diagnostics"><h1>DIAGNOSTICS</h1><div id="diagbody"></div><button type="button" id="diagclose" onclick="closeDiagnostics()">Close</button></div>
+<script>
+/* KankanCore: async bridge client + component manager.
+   Every dashboard component runs through the manager, which guarantees:
+   - no overlapping requests for a component (in-flight guard)
+   - bounded retries with backoff, then wait for the next scheduled refresh
+   - last-known-good data stays on screen with a timestamp when an API is down,
+     and is persisted to localStorage so it survives an app restart
+   - a crashed component restarts itself with backoff; others are unaffected
+   Network calls never block the page: the native bridge is callback-based. */
+(function(){
+'use strict';
+var VERSION='1.1.0';
+var seq=0,pending={};
+window.__kankanCallback=function(id,ok,payload){
+  var p=pending[id];if(!p)return;delete pending[id];clearTimeout(p.timer);
+  if(ok)p.resolve(payload);else p.reject(new Error(payload||'Feed unavailable'));
+};
+function bridge(kind,arg){
+  return new Promise(function(resolve,reject){
+    if(typeof window.KankanData==='undefined'){reject(new Error('Dashboard bridge unavailable'));return;}
+    var id='cb'+(++seq);
+    var timer=setTimeout(function(){delete pending[id];reject(new Error('Request timed out'));},20000);
+    pending[id]={resolve:resolve,reject:reject,timer:timer};
+    try{
+      if(kind==='spotify')window.KankanData.spotifyAsync(arg,id);
+      else window.KankanData.dataAsync(arg,id);
+    }catch(e){delete pending[id];clearTimeout(timer);reject(new Error('Dashboard bridge unavailable'));}
+  });
+}
+function fetchJSON(url){
+  return new Promise(function(resolve,reject){
+    var done=false;
+    var timer=setTimeout(function(){if(!done){done=true;reject(new Error('Request timed out'));}},10000);
+    fetch(url).then(function(r){
+      if(done)return;
+      if(!r.ok){done=true;clearTimeout(timer);reject(new Error('Feed returned HTTP '+r.status));return;}
+      return r.json();
+    }).then(function(j){
+      if(done||j===undefined)return;done=true;clearTimeout(timer);resolve(j);
+    }).catch(function(e){
+      if(done)return;done=true;clearTimeout(timer);
+      reject(new Error('Network unavailable'));
+    });
+  });
+}
+function fmtTime(ts){
+  if(!ts)return 'never';
+  return new Date(ts).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',second:'2-digit'});
+}
+function staleText(lastOk){
+  return lastOk?('Last updated '+fmtTime(lastOk)):'No data yet';
+}
+/* Last-known-good persistence: each component's renderable data + timestamp
+   is kept in localStorage (DOM storage is enabled natively) so cached data
+   survives an app restart and shows immediately, marked stale, until the
+   first successful refresh. Storage may be unavailable or full; every
+   access is guarded and falls back to in-memory-only behavior. */
+var CACHE_PREFIX='kankan.cache.v1.',CACHE_MAX_BYTES=262144;
+function storage(){
+  try{return window.localStorage||null;}catch(e){return null;}
+}
+function cacheSave(name,data,ts){
+  var s=storage();if(!s)return false;
+  try{
+    var text=JSON.stringify({ts:ts,data:data});
+    if(text.length>CACHE_MAX_BYTES)return false;
+    s.setItem(CACHE_PREFIX+name,text);
+    return true;
+  }catch(e){return false;}
+}
+function cacheLoad(name){
+  var s=storage();if(!s)return null;
+  try{
+    var text=s.getItem(CACHE_PREFIX+name);
+    if(!text)return null;
+    var parsed=JSON.parse(text);
+    if(!parsed||typeof parsed.ts!=='number'||!('data' in parsed))return null;
+    return parsed;
+  }catch(e){return null;}
+}
+var registry={};
+var spotifyStatus='Unknown';
+function component(name,opts){
+  var state={
+    name:name,label:opts.label||name,interval:opts.interval||0,
+    status:'starting',lastOk:0,lastError:'',failures:0,running:false,timer:null
+  };
+  registry[name]=state;
+  /* Restore last-known-good data from a previous session, if any. It is
+     shown immediately and marked stale until the first successful refresh. */
+  if(opts.restore){
+    var cached=cacheLoad(name);
+    if(cached){
+      try{
+        opts.restore(cached.data,cached.ts);
+        state.lastOk=cached.ts;state.status='stale';
+      }catch(e){/* unreadable cache: ignore, start fresh */}
+    }
+  }
+  var retries=(opts.retries==null?2:opts.retries);
+  var retryDelays=opts.retryDelays||[5000,15000];
+  var maxBackoff=opts.maxBackoff||300000;
+  function schedule(delay){
+    if(state.timer)clearTimeout(state.timer);
+    if(!state.interval&&delay==null)return;
+    state.timer=setTimeout(run,delay==null?nextDelay():delay);
+  }
+  function nextDelay(){
+    if(opts.alignSecond)return 1000-(Date.now()%1000);
+    var d=state.interval;
+    if(state.failures>=3)d=Math.min(d*Math.pow(2,state.failures-2),maxBackoff);
+    return d;
+  }
+  function attempt(n){
+    return Promise.resolve().then(opts.run).catch(function(err){
+      if(n<retries){
+        var wait=retryDelays[Math.min(n,retryDelays.length-1)];
+        return new Promise(function(res){setTimeout(res,wait);}).then(function(){return attempt(n+1);});
+      }
+      throw err;
+    });
+  }
+  function run(){
+    if(state.running)return; /* in-flight guard: never overlap */
+    state.running=true;
+    attempt(0).then(function(){
+      state.running=false;state.failures=0;state.status='ok';
+      state.lastOk=Date.now();state.lastError='';
+      if(opts.persist){
+        try{
+          var data=opts.persist();
+          if(data!=null)cacheSave(name,data,state.lastOk);
+        }catch(e){/* persistence must never break a component */}
+      }
+      if(opts.onOk)try{opts.onOk(state);}catch(e){}
+      schedule();
+    }).catch(function(err){
+      state.running=false;state.failures++;
+      state.status=state.lastOk?'stale':'error';
+      state.lastError=(err&&err.message)?err.message:'Something went wrong';
+      if(opts.onStale)try{opts.onStale(err,state);}catch(e){}
+      schedule(); /* automatic recovery: next attempt after backoff */
+    });
+  }
+  return {
+    state:state,
+    start:function(){schedule(opts.initialDelay||0);},
+    refresh:function(){if(!state.running){if(state.timer)clearTimeout(state.timer);run();}}
+  };
+}
+window.KankanCore={
+  version:VERSION,bridge:bridge,fetchJSON:fetchJSON,fmtTime:fmtTime,
+  staleText:staleText,component:component,registry:registry,
+  cacheSave:cacheSave,cacheLoad:cacheLoad,
+  getSpotifyStatus:function(){return spotifyStatus;},
+  setSpotifyStatus:function(s){spotifyStatus=s;}
+};
+})();
 </script><script>
-function nativeJSON(url){let s=window.KankanData?.data(url);if(!s)throw Error('Feed unavailable');return JSON.parse(s)}
-const fm=document.getElementById('flightmap'),z=9,n=2**z;function xy(lat,lon){return [(lon+180)/360*n,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n]}let center=xy(39.96,-86.12),left=Math.floor(center[0]-.5),tileTop=Math.floor(center[1]-.5);for(let y=0;y<2;y++)for(let x=0;x<2;x++){let im=document.createElement('img');im.src='https://basemaps.cartocdn.com/dark_all/'+z+'/'+(left+x)+'/'+(tileTop+y)+'.png';im.style.left=x*50+'%';im.style.top=y*50+'%';fm.append(im)}
-let svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 512 512');svg.setAttribute('preserveAspectRatio','none');fm.append(svg);function marker(lat,lon,label,color,heading){let [x,y]=xy(lat,lon);x=(x-left)*256;y=(y-tileTop)*256;if(x<0||x>512||y<0||y>512)return;let g=document.createElementNS(svg.namespaceURI,'g');g.setAttribute('transform','translate('+x+' '+y+')');let p=document.createElementNS(svg.namespaceURI,heading==null?'circle':'path');if(heading==null)p.setAttribute('r','5');else{p.setAttribute('d','M0 -10 L3 -2 L10 4 L10 7 L3 4 L3 9 L-3 9 L-3 4 L-10 7 L-10 4 L-3 -2 Z');p.setAttribute('transform','rotate('+heading+')')}p.setAttribute('fill',color);g.append(p);let t=document.createElementNS(svg.namespaceURI,'text');t.setAttribute('x','8');t.setAttribute('y','-7');t.setAttribute('fill',color);t.setAttribute('font-size','17');t.textContent=label;g.append(t);svg.append(g)}
-function airports(){svg.replaceChildren();marker(39.7173,-86.2944,'IND','#f6d078');marker(39.9352,-86.045,'UMP','#f6d078');marker(40.0456,-86.0086,'HOME','#65cfff')}airports();async function flights(){let el=document.getElementById('flightstatus');try{let j;try{j=nativeJSON('https://api.adsb.lol/v2/point/40.0456/-86.0086/30')}catch(e){j=nativeJSON('https://api.airplanes.live/v2/point/40.0456/-86.0086/30')}airports();let a=(j.ac||[]).filter(x=>Number.isFinite(x.lat)&&Number.isFinite(x.lon));for(let x of a)marker(x.lat,x.lon,(x.flight||'').trim(),'#f4e37b',x.track||0);el.textContent=a.length+' aircraft reported • '+new Date().toLocaleTimeString()}catch(e){el.textContent='Aircraft feed unavailable';}}setTimeout(flights,1000);setInterval(flights,180000);
+/* Clock: local only, ticks on the wall-clock second. */
+(function(){
+'use strict';
+function tick(){
+  var d=new Date(),h=d.getHours();
+  document.getElementById('clock').textContent=(h%12||12)+':'+String(d.getMinutes()).padStart(2,'0');
+  document.getElementById('ampm').textContent=h<12?'AM':'PM';
+  document.getElementById('date').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
+}
+KankanCore.component('clock',{label:'Clock',interval:1000,alignSecond:true,retries:0,run:tick}).start();
+})();
 </script><script>
-let playing=false;function tick(){let d=new Date(),h=d.getHours();document.getElementById('clock').textContent=(h%12||12)+':'+String(d.getMinutes()).padStart(2,'0');document.getElementById('ampm').textContent=h<12?'AM':'PM';document.getElementById('date').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})}tick();setInterval(tick,1000);
+/* NWS radar: preload the new loop; only swap it in on success so the
+   last-known-good image stays up when the feed is down. */
+(function(){
+'use strict';
+var caption=document.getElementById('radarcaption');
+function load(){
+  return new Promise(function(resolve,reject){
+    var im=new Image();
+    var timer=setTimeout(function(){reject(new Error('Radar image timed out'));},15000);
+    im.onload=function(){clearTimeout(timer);document.getElementById('radar').src=im.src;resolve();};
+    im.onerror=function(){clearTimeout(timer);reject(new Error('Radar image unavailable'));};
+    im.src='https://radar.weather.gov/ridge/standard/KIND_loop.gif?t='+Math.floor(Date.now()/300000);
+  });
+}
+KankanCore.component('radar',{
+  label:'NWS radar',interval:300000,retries:2,retryDelays:[10000,30000],run:load,
+  /* The GIF itself is not persisted; only its timestamp/status is. */
+  persist:function(){return 1;},
+  restore:function(data,ts){
+    caption.innerHTML='NOAA / NWS • KIND<br><span class="stale-note">'+KankanCore.staleText(ts)+'</span>';
+  },
+  onOk:function(){caption.textContent='NOAA / NWS • KIND';},
+  onStale:function(err,state){
+    caption.innerHTML='NOAA / NWS • KIND<br><span class="stale-note">'+KankanCore.staleText(state.lastOk)+'</span>';
+  }
+}).start();
+})();
 </script><script>
-function player(){try{let j=JSON.parse(KankanData.spotify('state'));let status=document.getElementById('spstatus');status.textContent=j.error||j.device?.name||KankanData.status();let i=j.item;playing=!!j.is_playing;document.getElementById('play').textContent=playing?'⏸':'▶';document.getElementById('song').textContent=i?i.name+' — '+(i.artists||[]).map(a=>a.name).join(', '):'No active track';let art=document.getElementById('art');let url=i?.album?.images?.[0]?.url;if(url){if(art.getAttribute('src')!==url)art.src=url}else art.removeAttribute('src');document.getElementById('progress').textContent=i?Math.floor((j.progress_ms||0)/60000)+':'+String(Math.floor((j.progress_ms||0)/1000)%60).padStart(2,'0'):'';}catch(e){document.getElementById('spstatus').textContent='Spotify unavailable'}}function control(a){try{KankanData.spotify(a)}catch(e){}setTimeout(player,500)}setTimeout(player,1500);setInterval(player,15000);
+/* Central Indiana air traffic via adsb.lol (native bridge, async).
+   The former fallback feed was removed: it now requires an API key. */
+(function(){
+'use strict';
+var fm=document.getElementById('flightmap'),z=9,n=Math.pow(2,z);
+function xy(lat,lon){return [(lon+180)/360*n,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n];}
+var center=xy(39.96,-86.12),left=Math.floor(center[0]-.5),tileTop=Math.floor(center[1]-.5);
+for(var y=0;y<2;y++)for(var x=0;x<2;x++){
+  var im=document.createElement('img');
+  im.src='https://basemaps.cartocdn.com/dark_all/'+z+'/'+(left+x)+'/'+(tileTop+y)+'.png';
+  im.style.left=x*50+'%';im.style.top=y*50+'%';fm.append(im);
+}
+var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+svg.setAttribute('viewBox','0 0 512 512');svg.setAttribute('preserveAspectRatio','none');fm.append(svg);
+function marker(lat,lon,label,color,heading){
+  var p=xy(lat,lon),mx=(p[0]-left)*256,my=(p[1]-tileTop)*256;
+  if(mx<0||mx>512||my<0||my>512)return;
+  var g=document.createElementNS(svg.namespaceURI,'g');
+  g.setAttribute('transform','translate('+mx+' '+my+')');
+  var shape=document.createElementNS(svg.namespaceURI,heading==null?'circle':'path');
+  if(heading==null)shape.setAttribute('r','5');
+  else{
+    shape.setAttribute('d','M0 -10 L3 -2 L10 4 L10 7 L3 4 L3 9 L-3 9 L-3 4 L-10 7 L-10 4 L-3 -2 Z');
+    shape.setAttribute('transform','rotate('+heading+')');
+  }
+  shape.setAttribute('fill',color);g.append(shape);
+  var t=document.createElementNS(svg.namespaceURI,'text');
+  t.setAttribute('x','8');t.setAttribute('y','-7');t.setAttribute('fill',color);
+  t.setAttribute('font-size','17');t.textContent=label;g.append(t);svg.append(g);
+}
+function airports(){
+  svg.replaceChildren();
+  marker(39.7173,-86.2944,'IND','#f6d078');
+  marker(39.9352,-86.045,'UMP','#f6d078');
+  marker(40.0456,-86.0086,'HOME','#65cfff');
+}
+airports();
+var statusEl=document.getElementById('flightstatus');
+var lastFlights=null; /* compact [lat,lon,callsign,track] rows for persistence */
+function drawFlights(a){
+  airports();
+  a.forEach(function(v){marker(v[0],v[1],v[2],'#f4e37b',v[3]);});
+}
+function flights(){
+  return KankanCore.bridge('data','https://api.adsb.lol/v2/point/40.0456/-86.0086/30')
+  .then(function(s){
+    var j;
+    try{j=JSON.parse(s);}catch(e){throw new Error('Aircraft feed sent unreadable data');}
+    var a=(j.ac||[]).filter(function(v){return Number.isFinite(v.lat)&&Number.isFinite(v.lon);})
+      .map(function(v){return [v.lat,v.lon,(v.flight||'').trim(),v.track||0];});
+    lastFlights=a;
+    drawFlights(a);
+    statusEl.textContent=a.length+' aircraft reported • '+new Date().toLocaleTimeString();
+  });
+}
+KankanCore.component('flights',{
+  label:'Aircraft (adsb.lol)',interval:180000,initialDelay:1000,
+  retries:2,retryDelays:[10000,30000],run:flights,
+  persist:function(){return lastFlights;},
+  restore:function(data,ts){
+    if(!Array.isArray(data))throw new Error('bad cache');
+    lastFlights=data;
+    drawFlights(data);
+    statusEl.innerHTML=data.length+' aircraft reported • <span class="stale-note">'+KankanCore.staleText(ts)+'</span>';
+  },
+  onStale:function(err,state){
+    /* Markers from the last good fetch stay on the map. */
+    statusEl.innerHTML='Aircraft feed unavailable • <span class="stale-note">'+KankanCore.staleText(state.lastOk)+'</span>';
+  }
+}).start();
+})();
 </script><script>
-async function weather(){try{let r=await fetch('https://api.open-meteo.com/v1/forecast?latitude=40.0456&longitude=-86.0086&current=temperature_2m,weather_code&temperature_unit=fahrenheit');if(!r.ok)throw Error();let c=(await r.json()).current;let n=c.weather_code;document.getElementById('weather').innerHTML='Noblesville, IN<br>'+(n===0?'☀':n<4?'☁':n>=71&&n<=77?'❄':'☂')+' '+Math.round(c.temperature_2m)+'°F';}catch(e){document.getElementById('weather').textContent='Noblesville • Weather unavailable';}}weather();setInterval(weather,600000);
+/* Spotify Now Playing. Authentication flow unchanged (Phase 4);
+   player/control calls are async so they never freeze the dashboard. */
+(function(){
+'use strict';
+window.playing=false;
+var statusEl=document.getElementById('spstatus');
+var lastTrack=null,trackFresh=false; /* minimal renderable track info for persistence */
+function render(j){
+  var i=j.item;
+  trackFresh=!!i;
+  if(i){
+    lastTrack={
+      is_playing:!!j.is_playing,progress_ms:j.progress_ms||0,
+      item:{name:i.name,
+        artists:(i.artists||[]).map(function(a){return {name:a.name};}),
+        album:{images:(i.album&&i.album.images&&i.album.images[0])?[{url:i.album.images[0].url}]:[]}}
+    };
+  }
+  window.playing=!!j.is_playing;
+  document.getElementById('play').textContent=window.playing?'⏸':'▶';
+  document.getElementById('song').textContent=i?i.name+' — '+(i.artists||[]).map(function(a){return a.name;}).join(', '):'No active track';
+  var art=document.getElementById('art');
+  var url=i&&i.album&&i.album.images&&i.album.images[0]&&i.album.images[0].url;
+  if(url){if(art.getAttribute('src')!==url)art.src=url;}else art.removeAttribute('src');
+  document.getElementById('progress').textContent=i?Math.floor((j.progress_ms||0)/60000)+':'+String(Math.floor((j.progress_ms||0)/1000)%60).padStart(2,'0'):'';
+}
+function player(){
+  return KankanCore.bridge('spotify','state').then(function(s){
+    var j;
+    try{j=JSON.parse(s);}catch(e){throw new Error('Spotify sent unreadable data');}
+    if(j.error==='Connect Spotify'){
+      KankanCore.setSpotifyStatus('Not connected');
+      statusEl.textContent=(window.KankanData&&KankanData.status())||'Connect Spotify';
+      render({});
+      return;
+    }
+    if(j.error)throw new Error('Spotify request failed');
+    KankanCore.setSpotifyStatus(j.device&&j.device.name?('Connected • '+j.device.name):'Connected');
+    statusEl.textContent=(j.device&&j.device.name)||(window.KankanData&&KankanData.status())||'';
+    render(j);
+  });
+}
+var playerComponent=KankanCore.component('spotify',{
+  label:'Spotify player',interval:15000,initialDelay:1500,
+  retries:1,retryDelays:[3000],maxBackoff:60000,run:player,
+  persist:function(){return trackFresh?lastTrack:null;},
+  restore:function(data,ts){
+    if(!data||!data.item||!data.item.name)throw new Error('bad cache');
+    render(data);
+    KankanCore.setSpotifyStatus('Showing last known track');
+    statusEl.innerHTML='<span class="stale-note">'+KankanCore.staleText(ts)+'</span>';
+  },
+  onStale:function(err,state){
+    KankanCore.setSpotifyStatus('Unavailable');
+    statusEl.innerHTML='Spotify unavailable • <span class="stale-note">'+KankanCore.staleText(state.lastOk)+'</span>';
+  }
+});
+playerComponent.start();
+var controlling=false;
+window.control=function(action){
+  if(controlling)return;
+  controlling=true;
+  KankanCore.bridge('spotify',action).then(function(){
+    controlling=false;
+    setTimeout(function(){playerComponent.refresh();},500);
+  }).catch(function(){
+    controlling=false;
+    statusEl.textContent='Spotify control failed — try again';
+  });
+};
+})();
 </script><script>
-const leagues=[['NFL','football/nfl'],['NBA','basketball/nba'],['MLB','baseball/mlb'],['NHL','hockey/nhl'],['CFB','football/college-football'],['CBB','basketball/mens-college-basketball'],['F1','racing/f1'],['UFC','mma/ufc']];let rows=[],idx=0;async function sports(){let result=await Promise.all(leagues.map(async ([label,path])=>{try{let r=await fetch('https://site.api.espn.com/apis/site/v2/sports/'+path+'/scoreboard');if(!r.ok)throw Error();let j=await r.json();return (j.events||[]).slice(0,20).map(e=>{let c=e.competitions?.[0],teams=c?.competitors||[];let status=e.status?.type||c?.status?.type||{};return [label,(teams.length===2&&teams.every(t=>t.team)?teams.map(t=>t.team.abbreviation+(status.state==='pre'?'':' '+(t.score??''))).join('  –  '):e.name||'Event')+'  •  '+(status.shortDetail||status.description||'Schedule')];});}catch(e){return [[label,'Feed unavailable']];}}));rows=result.flat();if(!rows.length)rows=[['SPORTS','No events listed today']];idx=0;}function rotate(){let t=document.getElementById('ticker');document.getElementById('league').textContent='SPORTS';let batch=document.createElement('span');batch.className='batch';for(let r of rows){if(r[1]==='Feed unavailable')continue;let g=document.createElement('span');g.className='game';let b=document.createElement('b');b.textContent=r[0];g.append(b,document.createTextNode(r[1]+'  •'));batch.append(g)}if(!batch.children.length)batch.textContent='Scores unavailable';t.replaceChildren(batch,batch.cloneNode(true));t.style.animation='none';let w=batch.getBoundingClientRect().width;t.style.setProperty('--duration',Math.max(15,w/65)+'s');void t.offsetWidth;t.style.animation='';}sports().then(rotate);setInterval(()=>sports().then(rotate),600000);
+/* Weather (Open-Meteo). Last-known-good reading stays up with a timestamp. */
+(function(){
+'use strict';
+var el=document.getElementById('weather'),lastGood='';
+function weather(){
+  return KankanCore.fetchJSON('https://api.open-meteo.com/v1/forecast?latitude=40.0456&longitude=-86.0086&current=temperature_2m,weather_code&temperature_unit=fahrenheit')
+  .then(function(j){
+    var c=j.current,code=c.weather_code;
+    lastGood='Noblesville, IN<br>'+(code===0?'☀':code<4?'☁':code>=71&&code<=77?'❄':'☂')+' '+Math.round(c.temperature_2m)+'°F';
+    el.innerHTML=lastGood;
+  });
+}
+KankanCore.component('weather',{
+  label:'Weather (Open-Meteo)',interval:600000,retries:2,retryDelays:[10000,30000],run:weather,
+  persist:function(){return lastGood||null;},
+  restore:function(data,ts){
+    if(typeof data!=='string'||!data)throw new Error('bad cache');
+    lastGood=data;
+    el.innerHTML=lastGood+'<br><span class="small stale-note">'+KankanCore.staleText(ts)+'</span>';
+  },
+  onStale:function(err,state){
+    el.innerHTML=(lastGood||'Noblesville • Weather unavailable')+
+      '<br><span class="small stale-note">'+KankanCore.staleText(state.lastOk)+'</span>';
+  }
+}).start();
+})();
+</script><script>
+/* Sports ticker (ESPN). CSS animation keeps scrolling during network work;
+   last-known-good scores stay in the ticker when the feed is down. */
+(function(){
+'use strict';
+var leagues=[['NFL','football/nfl'],['NBA','basketball/nba'],['MLB','baseball/mlb'],['NHL','hockey/nhl'],['CFB','football/college-football'],['CBB','basketball/mens-college-basketball'],['F1','racing/f1'],['UFC','mma/ufc']];
+var rows=[];
+function rotate(){
+  var t=document.getElementById('ticker');
+  document.getElementById('league').textContent='SPORTS';
+  var batch=document.createElement('span');batch.className='batch';
+  rows.forEach(function(r){
+    var g=document.createElement('span');g.className='game';
+    var b=document.createElement('b');b.textContent=r[0];
+    g.append(b,document.createTextNode(r[1]+'  •'));batch.append(g);
+  });
+  if(!batch.children.length)batch.textContent='Scores unavailable';
+  t.replaceChildren(batch,batch.cloneNode(true));
+  t.style.animation='none';
+  var w=batch.getBoundingClientRect().width;
+  t.style.setProperty('--duration',Math.max(15,w/65)+'s');
+  void t.offsetWidth;t.style.animation='';
+}
+function sports(){
+  var successes=0;
+  return Promise.all(leagues.map(function(pair){
+    var label=pair[0],path=pair[1];
+    return KankanCore.fetchJSON('https://site.api.espn.com/apis/site/v2/sports/'+path+'/scoreboard')
+    .then(function(j){
+      successes++;
+      return (j.events||[]).slice(0,20).map(function(e){
+        var c=e.competitions&&e.competitions[0],teams=(c&&c.competitors)||[];
+        var st=(e.status&&e.status.type)||(c&&c.status&&c.status.type)||{};
+        var text=(teams.length===2&&teams.every(function(v){return v.team;})
+          ?teams.map(function(v){return v.team.abbreviation+(st.state==='pre'?'':' '+(v.score==null?'':v.score));}).join('  –  ')
+          :(e.name||'Event'))+'  •  '+(st.shortDetail||st.description||'Schedule');
+        return [label,text];
+      });
+    }).catch(function(){return [];});
+  })).then(function(result){
+    if(!successes)throw new Error('Scores feed unavailable');
+    rows=result.flat();
+    if(!rows.length)rows=[['SPORTS','No events listed today']];
+    rotate();
+  });
+}
+KankanCore.component('sports',{
+  label:'Sports (ESPN)',interval:600000,retries:2,retryDelays:[10000,30000],run:sports,
+  persist:function(){return rows.length?rows:null;},
+  restore:function(data,ts){
+    if(!Array.isArray(data)||!data.length)throw new Error('bad cache');
+    rows=data.concat([['SPORTS',KankanCore.staleText(ts)]]);
+    rotate();
+  },
+  onStale:function(err,state){
+    if(!rows.length){
+      rows=[['SPORTS','Scores unavailable • '+KankanCore.staleText(state.lastOk)]];
+      rotate();
+    }
+    /* With last-known-good rows present, the ticker keeps scrolling them. */
+  }
+}).start();
+})();
+</script><script>
+/* Version badge + diagnostics screen (remote: Diagnostics button, Menu/Info
+   key via native bridge, Back/Esc to close). */
+(function(){
+'use strict';
+document.getElementById('version').textContent='v'+KankanCore.version;
+var overlay=document.getElementById('diagnostics'),body=document.getElementById('diagbody');
+var refreshTimer=null,lastFocus=null;
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+function render(){
+  var rows=Object.keys(KankanCore.registry).map(function(name){
+    var s=KankanCore.registry[name];
+    var statusText=s.status==='ok'?'OK':s.status==='stale'?'Showing last good data':s.status==='error'?'Unavailable':'Starting';
+    return '<tr><td>'+esc(s.label)+'</td><td class="'+s.status+'">'+statusText+'</td><td>'+
+      KankanCore.fmtTime(s.lastOk)+'</td><td>'+esc(s.lastError||'—')+'</td></tr>';
+  }).join('');
+  body.innerHTML=
+    '<p class="small">Dashboard version '+KankanCore.version+' • Spotify: '+esc(KankanCore.getSpotifyStatus())+'</p>'+
+    '<table><tr><th>Component</th><th>Status</th><th>Last successful refresh</th><th>Last error</th></tr>'+rows+'</table>';
+}
+window.toggleDiagnostics=function(){
+  if(overlay.classList.contains('open')){window.closeDiagnostics();return;}
+  lastFocus=document.activeElement;
+  overlay.classList.add('open');render();
+  refreshTimer=setInterval(render,2000);
+  document.getElementById('diagclose').focus();
+};
+window.closeDiagnostics=function(){
+  overlay.classList.remove('open');
+  if(refreshTimer){clearInterval(refreshTimer);refreshTimer=null;}
+  var target=(lastFocus&&lastFocus.focus)?lastFocus:document.getElementById('diagbtn');
+  target.focus();
+};
+window.__kankanToggleDiagnostics=window.toggleDiagnostics;
+window.__kankanBack=function(){
+  if(overlay.classList.contains('open')){window.closeDiagnostics();return true;}
+  return false;
+};
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&overlay.classList.contains('open'))window.closeDiagnostics();
+});
+})();
 </script></body></html>
