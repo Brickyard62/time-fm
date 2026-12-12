@@ -33,7 +33,8 @@
 //   the KV key and the polling address; the nonce proves the callback
 //   belongs to the pairing attempt the TV started.
 //
-// ENDPOINTS (the only two; everything else is 404)
+// ENDPOINTS (Spotify pairing below; Ring pairing endpoints are
+// documented with the Ring section further down; everything else 404)
 //   GET /callback?code=<spotify-code>&state=<pairingId>.<nonce>
 //       -> stores {"code": "...", "nonce": "..."} in KV under pairingId
 //          with a 300-second TTL; returns a friendly HTML page for the
@@ -240,6 +241,247 @@ async function handlePair(pairingId, env) {
   return jsonResponse(payload, 200);
 }
 
+// =====================================================================
+// Ring "Front Door" pairing (v1.5)
+//   GET  /ring?pair=<pairingId>.<nonce>   phone sign-in page
+//   POST /ring-auth {pair,email,password,code?}
+//        -> Worker calls Ring's OAuth password grant. Ring answers 412
+//           when a 2FA code is required ({needs2fa:true}); the phone
+//           resubmits with the code. On success ONLY
+//           {refreshToken, nonce, hardwareId} is stored in KV under
+//           "ring:<pairingId>", 300s TTL, single-use.
+//   GET  /ring-pair/<pairingId>           TV poll, single-use delete
+//
+// SECURITY: the Ring password and 2FA code pass through this Worker's
+// memory only. They are NEVER stored and NEVER logged (no logging calls
+// anywhere in this file). Attempts are rate-limited per pairingId.
+// The pairingId+nonce are 128-bit random values generated on the TV;
+// without them these endpoints are unusable. The refresh token is
+// long-lived account access: it exists in KV for at most 5 minutes,
+// is readable exactly once, and then lives only on the TV.
+// =====================================================================
+
+const RING_EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+const RING_CODE_RE = /^[0-9]{4,8}$/;
+const RING_MAX_ATTEMPTS = 6;
+
+function ringPage(pair) {
+  // No external resources. The pair value is strictly validated by the
+  // caller (22.22 base64url) before interpolation.
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Ring</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center;
+         justify-content:center; background:#14231e; color:#fff8ec;
+         font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+         padding:24px; box-sizing:border-box; }
+  .card { max-width:420px; width:100%; }
+  h1 { font-size:28px; margin:0 0 8px; }
+  p { font-size:16px; line-height:1.5; color:#d9e4d2; }
+  label { display:block; font-size:14px; margin:16px 0 6px; color:#a9d9b8; }
+  input { width:100%; box-sizing:border-box; font-size:17px; padding:12px;
+          border-radius:10px; border:1px solid rgba(255,217,160,.4);
+          background:#101d17; color:#fff8ec; }
+  button { width:100%; margin-top:20px; font-size:17px; font-weight:700;
+           padding:14px; border-radius:999px; border:1px solid rgba(255,217,160,.5);
+           background:#543a26; color:#fff8ec; }
+  button:disabled { opacity:.55; }
+  #msg { min-height:1.5em; margin-top:16px; font-size:15px; color:#f6c078; }
+  .note { margin-top:18px; font-size:13px; color:#8a97a3; }
+  #codewrap { display:none; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Connect Ring</h1>
+    <p>Sign in to Ring to put your Front door camera on the TV dashboard.
+       Your password is used once to connect and is never stored.</p>
+    <form id="f">
+      <label for="email">Ring email</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="password">Ring password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <div id="codewrap">
+        <label for="code">Verification code Ring sent you</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code">
+      </div>
+      <button id="go" type="submit">Connect</button>
+    </form>
+    <div id="msg" role="status"></div>
+    <p class="note">Only continue if you scanned this code from your own TV.</p>
+  </div>
+<script>
+var pair = ${JSON.stringify(pair)};
+var form = document.getElementById('f'), msg = document.getElementById('msg'),
+    go = document.getElementById('go'), codewrap = document.getElementById('codewrap');
+form.addEventListener('submit', function (ev) {
+  ev.preventDefault();
+  go.disabled = true; msg.textContent = 'Connecting…';
+  var body = { pair: pair,
+    email: document.getElementById('email').value.trim(),
+    password: document.getElementById('password').value };
+  var code = document.getElementById('code').value.trim();
+  if (code) body.code = code;
+  fetch('/ring-auth', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) })
+    .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+    .then(function (res) {
+      go.disabled = false;
+      if (res.j && res.j.needs2fa) {
+        codewrap.style.display = 'block';
+        msg.textContent = 'Ring sent you a verification code — enter it and tap Connect again.';
+        document.getElementById('code').focus();
+      } else if (res.ok && res.j && res.j.ok) {
+        form.style.display = 'none';
+        msg.textContent = 'Ring connected — return to your TV. You can close this page.';
+      } else {
+        msg.textContent = (res.j && res.j.error) ||
+          'That did not work. Check your email and password and try again.';
+      }
+    })
+    .catch(function () {
+      go.disabled = false;
+      msg.textContent = 'Network problem — check your connection and try again.';
+    });
+});
+</script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+async function handleRingAuth(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch (err) {
+    return jsonResponse({ error: "Invalid request." }, 400);
+  }
+  const parsed = parseState(body && body.pair);
+  const email = body && typeof body.email === "string" ? body.email.trim() : "";
+  const password = body && typeof body.password === "string" ? body.password : "";
+  const code = body && typeof body.code === "string" ? body.code.trim() : "";
+  if (!parsed || !RING_EMAIL_RE.test(email) ||
+      password.length < 1 || password.length > 256 ||
+      (code !== "" && !RING_CODE_RE.test(code))) {
+    return jsonResponse({ error: "Check your email and password and try again." }, 400);
+  }
+  const { pairingId, nonce } = parsed;
+
+  // Rate limit: few attempts per pairing window.
+  const rlKey = "ringrl:" + pairingId;
+  let attempts = 0;
+  try {
+    attempts = parseInt((await env.PAIRING.get(rlKey)) || "0", 10) || 0;
+  } catch (err) { /* fall through */ }
+  if (attempts >= RING_MAX_ATTEMPTS) {
+    return jsonResponse(
+      { error: "Too many attempts. Go back to your TV and scan the QR code again." },
+      429);
+  }
+  try {
+    await env.PAIRING.put(rlKey, String(attempts + 1), { expirationTtl: TTL_SECONDS });
+  } catch (err) { /* best effort */ }
+
+  // Stable hardware_id across the password + 2FA attempts of this pairing;
+  // handed to the TV with the token so the TV keeps using the same one.
+  const hidKey = "ringhid:" + pairingId;
+  let hardwareId = null;
+  try { hardwareId = await env.PAIRING.get(hidKey); } catch (err) { /* ignore */ }
+  if (!hardwareId) {
+    hardwareId = crypto.randomUUID();
+    try {
+      await env.PAIRING.put(hidKey, hardwareId, { expirationTtl: TTL_SECONDS });
+    } catch (err) { /* ignore */ }
+  }
+
+  const fetchFn = (env && env.__fetch) || fetch;
+  let ringRes;
+  try {
+    ringRes = await fetchFn("https://oauth.ring.com/oauth/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "android:com.ringapp",
+        "hardware_id": hardwareId,
+        "2fa-support": "true",
+        "2fa-code": code,
+      },
+      body: JSON.stringify({
+        client_id: "ring_official_android",
+        scope: "client",
+        grant_type: "password",
+        username: email,
+        password: password,
+      }),
+    });
+  } catch (err) {
+    return jsonResponse({ error: "Could not reach Ring. Try again in a moment." }, 502);
+  }
+
+  if (ringRes.status === 412) {
+    // Ring requires a 2FA code (it has just sent one).
+    return jsonResponse({ needs2fa: true }, 200);
+  }
+  if (ringRes.status < 200 || ringRes.status >= 300) {
+    return jsonResponse(
+      { error: "Ring did not accept that sign-in. Check your email, password, and code." },
+      401);
+  }
+  let tokenJson;
+  try {
+    tokenJson = await ringRes.json();
+  } catch (err) {
+    return jsonResponse({ error: "Ring sign-in failed. Try again." }, 502);
+  }
+  const refreshToken = tokenJson && tokenJson.refresh_token;
+  if (typeof refreshToken !== "string" || refreshToken.length < 10) {
+    return jsonResponse({ error: "Ring sign-in failed. Try again." }, 502);
+  }
+  try {
+    await env.PAIRING.put(
+      "ring:" + pairingId,
+      JSON.stringify({ refreshToken, nonce, hardwareId }),
+      { expirationTtl: TTL_SECONDS });
+  } catch (err) {
+    return jsonResponse({ error: "Something went wrong. Scan the QR code and try again." }, 500);
+  }
+  return jsonResponse({ ok: true }, 200);
+}
+
+async function handleRingPair(pairingId, env) {
+  if (!PAIRING_ID_RE.test(pairingId)) {
+    return jsonResponse({ error: "invalid_pairing_id" }, 400);
+  }
+  let stored;
+  try {
+    stored = await env.PAIRING.get("ring:" + pairingId);
+  } catch (err) {
+    return jsonResponse({ error: "relay_error" }, 500);
+  }
+  if (stored === null) return jsonResponse({ error: "not_found" }, 404);
+  try { await env.PAIRING.delete("ring:" + pairingId); } catch (err) { /* TTL cleans up */ }
+  let payload;
+  try { payload = JSON.parse(stored); } catch (err) {
+    return jsonResponse({ error: "relay_error" }, 500);
+  }
+  return jsonResponse(payload, 200);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -247,7 +489,7 @@ export default {
 
     // CORS preflight for the dashboard's polling requests.
     if (request.method === "OPTIONS") {
-      if (path.startsWith("/pair/")) {
+      if (path.startsWith("/pair/") || path.startsWith("/ring-pair/")) {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
       return jsonResponse({ error: "not_found" }, 404);
@@ -278,6 +520,41 @@ export default {
       // Everything after "/pair/" must be exactly one pairing ID —
       // extra slashes or segments fail the strict ID check inside.
       return handlePair(path.slice("/pair/".length), env);
+    }
+
+    if (path === "/ring") {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "method_not_allowed" }, 405);
+      }
+      const parsed = parseState(url.searchParams.get("pair"));
+      if (!parsed) {
+        return htmlPage(
+          "Pairing link problem",
+          "That pairing link looks broken",
+          "Please go back to your TV and scan the QR code again to start over.",
+          400);
+      }
+      return ringPage(parsed.pairingId + "." + parsed.nonce);
+    }
+
+    if (path === "/ring-auth") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "method_not_allowed" }, 405);
+      }
+      if (!env || !env.PAIRING) {
+        return jsonResponse({ error: "relay_not_configured" }, 500);
+      }
+      return handleRingAuth(request, env);
+    }
+
+    if (path.startsWith("/ring-pair/")) {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "method_not_allowed" }, 405);
+      }
+      if (!env || !env.PAIRING) {
+        return jsonResponse({ error: "relay_not_configured" }, 500);
+      }
+      return handleRingPair(path.slice("/ring-pair/".length), env);
     }
 
     // Unknown route: no directory listing, no other endpoints.

@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
  try(java.io.InputStream i=c.getInputStream();java.io.ByteArrayOutputStream o=new java.io.ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=i.read(b))!=-1){o.write(b,0,n);if(o.size()>2000000)throw new Exception("Response too large");}return o.toString("UTF-8");}}finally{c.disconnect();}}
  private synchronized void tokens(String body)throws Exception{org.json.JSONObject j=new org.json.JSONObject(request("https://accounts.spotify.com/api/token","POST",body,null));access=j.getString("access_token");refresh=j.optString("refresh_token",refresh);expires=System.currentTimeMillis()+1000L*j.optInt("expires_in",3600)-60000;getPreferences(0).edit().putString("refresh",refresh).apply();}
  private volatile String loginStatus="Connect Spotify";
+ private RingManager ring;
  // QR pairing state. The PKCE verifier and the state nonce never leave the
  // TV; the relay only ever holds the one-time authorization code.
  private volatile String pairVerifier="",pairNonce="";private volatile long pairExpires=0;
@@ -85,11 +86,17 @@ public class MainActivity extends Activity {
  if(callbackId==null)return;
  String js="window.__kankanCallback&&window.__kankanCallback("+org.json.JSONObject.quote(callbackId)+","+ok+","+org.json.JSONObject.quote(payload==null?"":payload)+")";
  main.post(()->{if(webView!=null)webView.evaluateJavascript(js,null);});}
+ private void ringEvent(String fn,String json){
+ String js="window."+fn+"&&window."+fn+"("+org.json.JSONObject.quote(json==null?"{}":json)+")";
+ main.post(()->{if(webView!=null)webView.evaluateJavascript(js,null);});}
  @Override public void onCreate(Bundle b){super.onCreate(b);refresh=getPreferences(0).getString("refresh","");
+ ring=new RingManager(getPreferences(0),RELAY_BASE,new RingManager.Listener(){
+  public void onSignal(String json){ringEvent("__kankanRingSignal",json);}
+  public void onState(String json){ringEvent("__kankanRingState",json);}});
  if(!refresh.isEmpty())loginStatus="Connected";
  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
  getWindow().getDecorView().setSystemUiVisibility(5894);
- WebView w=new WebView(this);webView=w;w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);w.getSettings().setDefaultTextEncodingName("UTF-8");
+ WebView w=new WebView(this);webView=w;w.getSettings().setJavaScriptEnabled(true);w.getSettings().setDomStorageEnabled(true);w.getSettings().setDefaultTextEncodingName("UTF-8");w.getSettings().setMediaPlaybackRequiresUserGesture(false);
  w.setFocusable(true);w.setFocusableInTouchMode(true);
  w.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){if("https".equals(r.getUrl().getScheme()) && "open.spotify.com".equals(r.getUrl().getHost())){try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){android.widget.Toast.makeText(MainActivity.this,"Open Spotify on your TV to search for this song",1).show();}return true;}return true;}});
  w.addJavascriptInterface(new Object(){
@@ -109,6 +116,29 @@ public class MainActivity extends Activity {
  @android.webkit.JavascriptInterface public void dataAsync(String url,String callbackId){
  network.execute(()->{try{deliver(callbackId,true,fetchData(url));}
  catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Feed unavailable":e.getMessage());}});}
+ // Ring Front Door (v1.5): token/ticket stay native; page gets SDP/ICE only.
+ @android.webkit.JavascriptInterface public void ringStatus(String callbackId){
+ network.execute(()->deliver(callbackId,true,ring.statusJson()));}
+ @android.webkit.JavascriptInterface public void ringPairStart(String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,ring.pairStart());}
+ catch(Exception e){deliver(callbackId,false,"Could not start Ring pairing - try again");}});}
+ @android.webkit.JavascriptInterface public void ringPairFinish(String json,String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,ring.pairFinish(json));}
+ catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Ring pairing failed - try again":e.getMessage());}});}
+ @android.webkit.JavascriptInterface public void ringPairCancel(){ring.pairCancel();}
+ @android.webkit.JavascriptInterface public void ringLiveStart(String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,ring.liveStart());}
+ catch(RingManager.AuthException e){deliver(callbackId,false,"AUTH: "+e.getMessage());}
+ catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Ring live view failed":e.getMessage());}});}
+ @android.webkit.JavascriptInterface public void ringSignal(String json){ring.signal(json);}
+ @android.webkit.JavascriptInterface public void ringSnapshot(String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,ring.snapshotDataUri());}
+ catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Ring snapshot unavailable":e.getMessage());}});}
+ @android.webkit.JavascriptInterface public void ringSelectDevice(String id,String callbackId){
+ network.execute(()->{try{deliver(callbackId,true,ring.selectDevice(Long.parseLong(id)));}
+ catch(Exception e){deliver(callbackId,false,e.getMessage()==null?"Could not select camera":e.getMessage());}});}
+ @android.webkit.JavascriptInterface public void ringUnpair(String callbackId){
+ network.execute(()->deliver(callbackId,true,ring.unpair()));}
  },"KankanData");
  setContentView(w);w.loadUrl("file:///android_asset/index.html");w.requestFocus();
  }
@@ -123,5 +153,6 @@ public class MainActivity extends Activity {
  if(!"true".equals(value))finish();});
  return true;}
  return super.onKeyDown(keyCode,event);}
- @Override public void onDestroy(){network.shutdownNow();super.onDestroy();}
+ @Override public void onPause(){if(ring!=null)ring.stopLive();super.onPause();}
+ @Override public void onDestroy(){if(ring!=null)ring.shutdown();network.shutdownNow();super.onDestroy();}
 }

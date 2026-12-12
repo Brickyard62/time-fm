@@ -69,7 +69,7 @@ check('layout containment CSS (minmax grid, shrinkable header)',
 check('radar darkened, cropped in wrapper, home dot marked (v1.4)',
   html.includes('filter:invert(.92) hue-rotate(180deg)') &&
   html.includes('id="radarwrap"') && html.includes('id="radarhome"'));
-check('dashboard version 1.4.0', html.includes("VERSION='1.4.0'"));
+check('dashboard version 1.5.0', html.includes("VERSION='1.5.0'"));
 check('diagnostics overlay present', html.includes('id="diagnostics"') && html.includes('id="diagbtn"'));
 check('pairing overlay present', html.includes('id="pairing"') && html.includes('id="pairqr"'));
 check('pairing QR fits TV viewport (vh-capped canvas, contained overlay)',
@@ -94,7 +94,7 @@ check('persist/restore wired for 8 components (IND board removed v1.4)',
   (html.match(/restore:function/g) || []).length === 8);
 const gradle = fs.readFileSync(path.join(__dirname, '..', 'app/build.gradle'), 'utf8');
 check('buildToolsVersion pinned 35.0.0', gradle.includes('buildToolsVersion = "35.0.0"'));
-check('versionCode 7 / versionName 1.4.0', gradle.includes('versionCode 7') && gradle.includes("versionName '1.4.0'"));
+check('versionCode 8 / versionName 1.5.0', gradle.includes('versionCode 8') && gradle.includes("versionName '1.5.0'"));
 const assetsDir = path.join(__dirname, '..', 'app/src/main/assets');
 const wallpaper = fs.readFileSync(path.join(assetsDir, 'wallpaper.jpg'));
 check('wallpaper.jpg is a sane JPEG', wallpaper[0] === 0xFF && wallpaper[1] === 0xD8 && wallpaper.length > 50000 && wallpaper.length < 1000000);
@@ -484,8 +484,8 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     html.includes('id="cabintext"') && !html.includes('🌲') && html.includes('data:image/png;base64,') &&
     html.indexOf('id="clock"') < html.indexOf('id="weathercard"') &&
     html.indexOf('id="forecast"') > html.indexOf('id="weathercard"'));
-  check('v1.4 split-flap board markup + adsbdb enrichment + 8s cycle',
-    html.includes('id="flapboard"') && html.includes('DEPARTURES') &&
+  check('v1.4 split-flap board markup (OVERHEAD title) + adsbdb enrichment + 8s cycle',
+    html.includes('id="flapboard"') && html.includes('✈ OVERHEAD · CLOSEST TO HOME') && !html.includes('DEPARTURES') &&
     html.includes('api.adsbdb.com/v0/callsign/') && html.includes('flapflip') &&
     html.includes('},8000)'));
   check('native allowlist includes api.adsbdb.com', java.includes('api.adsbdb.com'));
@@ -610,6 +610,58 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     });
   } catch (e) { cancelKind = e.pairingError; }
   check('poll cancellation honored', cancelKind === 'cancelled');
+
+
+  // Ring Front Door (v1.5 Layout A)
+  const ringJava = fs.readFileSync(path.join(__dirname,
+    '..', 'app/src/main/java/com/timefm/tv/RingManager.java'), 'utf8');
+  check('Layout A: four panels, sports ticker + top stories intact',
+    html.includes('grid-template-columns:minmax(0,1fr) minmax(0,.82fr) minmax(0,1.08fr) minmax(0,.95fr)') &&
+    html.indexOf('id="ringpanel"') > html.indexOf('id="flapboard"') &&
+    html.indexOf('id="ringpanel"') < html.indexOf('id="newsboard"') &&
+    html.includes('id="ticker"') && html.includes('id="newsboard"'));
+  check('Ring tile: live video, badge, caption, focusable, fullscreen',
+    html.includes('id="ringvideo"') && html.includes('autoplay muted playsinline') &&
+    html.includes('id="ringbadge"') && html.includes('id="ringcaption"') &&
+    html.includes('tabindex="0"') && html.includes('ring-full') &&
+    html.includes("ring:'Front Door'"));
+  check('Ring pairing overlay + QR', html.includes('id="ringpairing"') &&
+    html.includes('id="ringpairqr"') && html.includes('startRingPairing') &&
+    html.includes("/ring?pair=") && !html.includes('/ring-pair/'));
+  check('Ring WebRTC: recvonly, watchdog, proactive restart, backoff',
+    html.includes("addTransceiver('video',{direction:'recvonly'})") &&
+    html.includes('SESSION_CAP_MS=9*60*1000') && html.includes('STALL_MS=5000') &&
+    html.includes('__kankanRingSignal') && html.includes('__kankanRingState'));
+  check('Ring token never in page JS / diagnostics',
+    !html.includes('ring_refresh') && !html.includes('refreshToken') &&
+    html.includes('KankanRingDiag') && !html.includes('oauth.ring.com'));
+  check('RingManager: OAuth rotation persisted, Front door select, snapshot',
+    ringJava.includes('oauth.ring.com/oauth/token') &&
+    ringJava.includes('ring_official_android') &&
+    ringJava.includes('putString("ring_refresh", rotated)') &&
+    ringJava.includes('"front door".equalsIgnoreCase') &&
+    ringJava.includes('snapshots/image/'));
+  check('RingManager: native signaling, UA header, ping/activate, OkHttp',
+    ringJava.includes('api.prod.signalling.ring.devices.a2z.com') &&
+    ringJava.includes('android:com.ringapp') &&
+    ringJava.includes('activate_session') && ringJava.includes('stream_options') &&
+    ringJava.includes('clap/ticket/request/signalsocket') &&
+    gradle.includes('com.squareup.okhttp3:okhttp'));
+  check('Ring bridge wired in MainActivity, lifecycle stop',
+    java.includes('ringLiveStart') && java.includes('ringPairFinish') &&
+    java.includes('ring.stopLive()') && java.includes('setMediaPlaybackRequiresUserGesture(false)'));
+  // Backoff logic (pure helpers, no DOM)
+  const sbR = { console, setTimeout, clearTimeout, Promise, Date, Math, Error, JSON, Object, String, Number };
+  sbR.window = sbR;
+  vm.createContext(sbR);
+  new vm.Script(blockWith('Ring Front Door live tile')).runInContext(sbR);
+  const KR = sbR.KankanRing;
+  check('ring backoff sequence 1/2/5/10/30s with jitter bounds',
+    KR.backoffDelay(0, 0, 0.5) === 1000 && KR.backoffDelay(1, 0, 0.5) === 2000 &&
+    KR.backoffDelay(2, 0, 0.5) === 5000 && KR.backoffDelay(3, 0, 0.5) === 10000 &&
+    KR.backoffDelay(9, 0, 0.5) === 30000);
+  check('ring auth failures slow to 60s after 3',
+    KR.backoffDelay(0, 3, 0.5) === 60000 && KR.backoffDelay(0, 2, 0.5) === 1000);
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);

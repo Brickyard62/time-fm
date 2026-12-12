@@ -1,3 +1,4 @@
 plugins { id 'com.android.application' version '8.7.3' }
 android { namespace 'com.timefm.tv'; compileSdk 35; buildToolsVersion = "35.0.0"
-defaultConfig { applicationId 'com.timefm.tv'; minSdk 23; targetSdk 34; versionCode 7; versionName '1.4.0' } }
+defaultConfig { applicationId 'com.timefm.tv'; minSdk 23; targetSdk 34; versionCode 8; versionName '1.5.0' } }
+dependencies { implementation 'com.squareup.okhttp3:okhttp:4.12.0' }
