@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
  // executor; throws with a readable message on any failure.
  private String fetchData(String url)throws Exception{
  java.net.URL u=new java.net.URL(url);String h=u.getHost();
- if(!"https".equals(u.getProtocol())||(!"api.adsb.lol".equals(h)&&!"opendata.adsb.fi".equals(h)&&!"feeds.npr.org".equals(h)&&!"www.wthr.com".equals(h)))throw new Exception("Blocked: domain not approved");
+ if(!"https".equals(u.getProtocol())||(!"api.adsb.lol".equals(h)&&!"opendata.adsb.fi".equals(h)&&!"api.adsbdb.com".equals(h)&&!"feeds.npr.org".equals(h)&&!"www.wthr.com".equals(h)))throw new Exception("Blocked: domain not approved");
  javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(8000);c.setRequestProperty("User-Agent","KANKAN Dashboard/3.0");
  try{int status=c.getResponseCode();if(status<200||status>=300)throw new Exception("Feed returned HTTP "+status);
  try(java.io.InputStream in=c.getInputStream();java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){out.write(b,0,n);if(out.size()>2000000)throw new Exception("Feed response too large");}return out.toString("UTF-8");}}finally{c.disconnect();}}
