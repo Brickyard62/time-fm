@@ -321,23 +321,27 @@ grid-template-columns:1.7fr .7fr .7fr 1.05fr 1.15fr;gap:.5vw;align-items:center}
 white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .airline-badge{display:inline-block;padding:.08em .45em;border-radius:4px;
 font-size:.82em;letter-spacing:.05em;vertical-align:middle;margin-right:.4em}
+.airline-logo{display:inline-flex;align-items:center;vertical-align:middle;margin-right:.45em}
+.airline-logo img{height:2em;width:auto;max-width:3.4em;object-fit:contain;background:#fff8ec;border-radius:6px;padding:.12em .3em;box-sizing:border-box}
+.airline-logo .airline-badge{margin-right:0}
 .flap-char{display:inline-block;animation:flapflip .45s ease both;transform-origin:50% 50%}
 @keyframes flapflip{0%{transform:rotateX(88deg);opacity:.15}60%{transform:rotateX(-14deg);opacity:1}100%{transform:rotateX(0)}}
 @media (prefers-reduced-motion:reduce){.flap-char{animation:none}}
 #newsboard{flex:none;height:5.6vh;margin:1vh 3vw 0;padding:0 1.5vw;align-items:center;overflow:hidden}
 #health{flex-wrap:nowrap;max-width:none;white-space:nowrap}
 
-/* v1.5.0 Layout A: Radar | Spotify | Air traffic | Front Door.
+/* v1.5.1 Layout A: Radar | Spotify | Air traffic | Front Door.
    Sports ticker + top stories unchanged below. Panels narrower;
    split-flap board retuned so no column truncates. */
 .panels{grid-template-columns:minmax(0,1fr) minmax(0,.82fr) minmax(0,1.08fr) minmax(0,.95fr);gap:1vw}
 .label{font-size:.88vw}
-#art{width:9.5vh;height:9.5vh}
+#art{width:min(66%,26vh);height:auto;aspect-ratio:1/1;object-fit:cover;flex:none;
+border-radius:16px;box-shadow:0 10px 28px rgba(0,0,0,.45)}
 #song{font-size:1.15vw}
 .music button{font-size:1vw}
 #flapboard .flap-title{font-size:.72vw;letter-spacing:.14em}
-#flapboard .flap-cols{font-size:.6vw;letter-spacing:.1em;grid-template-columns:1.55fr .62fr .62fr .95fr 1.05fr;gap:.35vw}
-#flapboard .flap-row{font-size:.82vw;grid-template-columns:1.55fr .62fr .62fr .95fr 1.05fr;gap:.35vw}
+#flapboard .flap-cols{font-size:.6vw;letter-spacing:.1em;grid-template-columns:1.75fr .55fr .55fr .85fr 1.2fr;gap:.35vw}
+#flapboard .flap-row{font-size:.82vw;grid-template-columns:1.75fr .55fr .55fr .85fr 1.2fr;gap:.35vw}
 #flapboard .flap-sub{font-size:.64vw;letter-spacing:.02em}
 #flightstatus{font-size:.85vw}
 .ringpanel{outline:none}
@@ -384,7 +388,7 @@ body.ring-full-active footer,body.ring-full-active #newsboard{visibility:hidden}
    Network calls never block the page: the native bridge is callback-based. */
 (function(){
 'use strict';
-var VERSION='1.5.0';
+var VERSION='1.5.1';
 var seq=0,pending={};
 window.__kankanCallback=function(id,ok,payload){
   var p=pending[id];if(!p)return;delete pending[id];clearTimeout(p.timer);
@@ -583,7 +587,8 @@ KankanCore.component('radar',{
 </script><script>
 /* Central Indiana air traffic: adsb.lol primary, adsb.fi fallback
    (native bridge, async; same response shape, one shared parser).
-   Map: CARTO dark_all basemap (free, no API key), pine-tinted in CSS.
+   Map: Esri World Dark Gray Base + Reference (keyless; CARTO dark_all
+   began stamping API KEY REQUIRED on tiles), pine-tinted in CSS.
    True overhead view: the viewBox is measured from the panel's actual
    aspect, so one world pixel is the same size horizontally and
    vertically — tiles and markers share the exact same transform and
@@ -760,13 +765,13 @@ function layoutMap(){
   aspect=a;viewW=Math.round(VIEW_H*a);
   originX=center[0]*256-viewW/2;originY=center[1]*256-VIEW_H/2;
   fm.innerHTML='';
-  ['dark_all'].forEach(function(layer){
+  ['World_Dark_Gray_Base','World_Dark_Gray_Reference'].forEach(function(layer){
     for(var ty=Math.floor(originY/256);ty<=Math.floor((originY+VIEW_H-1)/256);ty++)
     for(var tx=Math.floor(originX/256);tx<=Math.floor((originX+viewW-1)/256);tx++){
       var im=document.createElement('img');
       im.alt='';
       /* Esri tile order is {z}/{y}/{x}. */
-      im.src='https://basemaps.cartocdn.com/'+layer+'/'+z+'/'+tx+'/'+ty+'.png';
+      im.src='https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/'+layer+'/MapServer/tile/'+z+'/'+ty+'/'+tx;
       im.style.left=((tx*256-originX)/viewW*100)+'%';
       im.style.top=((ty*256-originY)/VIEW_H*100)+'%';
       im.style.width=(256/viewW*100)+'%';
@@ -809,6 +814,49 @@ JBU:['#0033a0','#fff'],ASA:['#01426a','#fff'],FFT:['#006747','#fff'],
 NKS:['#fff200','#000'],ENY:['#0078d2','#fff'],RPA:['#00539b','#fff'],
 SKW:['#003da5','#fff'],EDV:['#c8102e','#fff'],PDT:['#002244','#fff'],
 GTI:['#002d62','#fff'],ABX:['#00539b','#fff'],ATN:['#8a1538','#fff']};
+/* ICAO callsign prefix -> IATA code, for real airline logos from the
+   keyless Kiwi logo CDN (plain <img> in the WebView, like map tiles
+   and Spotify art; the native bridge allowlist only governs
+   fetchJSON, so no allowlist change). On any image error the
+   brand-colored initial badge shows instead — never a broken image. */
+var AIRLINE_IATA={DAL:'DL',UAL:'UA',AAL:'AA',SWA:'WN',FDX:'FX',UPS:'5X',
+JBU:'B6',ASA:'AS',FFT:'F9',NKS:'NK',ENY:'MQ',RPA:'YX',SKW:'OO',JIA:'OH',
+EDV:'9E',PDT:'PT',GTI:'5Y',ABX:'GB',ATN:'8C',ACA:'AC',WJA:'WS',BAW:'BA',
+DLH:'LH',AFR:'AF',KLM:'KL',HAL:'HA',AAY:'G4',SCX:'SY',MXY:'MX',VXP:'XP',
+ASH:'YV',GJS:'G7',QXE:'QX',SIL:'3M',JSX:'XE',VOI:'Y4',AMX:'AM',UAE:'EK',
+QTR:'QR',THY:'TK',VIR:'VS',EIN:'EI',ICE:'FI',SAS:'SK',FIN:'AY',SWR:'LX',
+AUA:'OS',TAP:'TP',IBE:'IB',ANA:'NH',JAL:'JL',KAL:'KE',CPA:'CX',SIA:'SQ',
+QFA:'QF',ANZ:'NZ',ELY:'LY',ETH:'ET',MSR:'MS',RAM:'AT',CCA:'CA',CES:'MU',
+CSN:'CZ',CKS:'K4',NCR:'N8',CLX:'CV',BOX:'3S',PAC:'PO',SOO:'9S',WGN:'KD',
+DHK:'D0',BCS:'QY'};
+var logoState={}; /* iata -> 'ok'|'bad', remembered across board cycles */
+function airlineIata(prefix,route){
+  if(AIRLINE_IATA[prefix])return AIRLINE_IATA[prefix];
+  var iata=route&&route.airlineIata;
+  return /^[A-Z0-9]{2}$/.test(iata||'')?iata:'';
+}
+function airlineLogoUrl(iata){
+  return 'https://images.kiwi.com/airlines/64x64/'+iata+'.png';
+}
+window.__airlineLogo=function(img,ok){
+  var code=img.getAttribute('data-iata');
+  logoState[code]=ok?'ok':'bad';
+  var badge=img.nextElementSibling;
+  if(ok){if(badge)badge.style.display='none';}
+  else{img.style.display='none';if(badge)badge.style.display='inline-block';}
+};
+function airlineBadgeHtml(prefix,route){
+  var colors=AIRLINE_COLORS[prefix]||['#3a3a3a','#fff3d6'];
+  var iata=airlineIata(prefix,route);
+  var hideBadge=iata&&logoState[iata]==='ok';
+  var badge='<span class="airline-badge" style="background:'+colors[0]+
+    ';color:'+colors[1]+(hideBadge?';display:none':'')+'">'+prefix+'</span>';
+  if(!iata||logoState[iata]==='bad')return badge;
+  return '<span class="airline-logo"><img data-iata="'+iata+'" alt="" '+
+    'src="'+airlineLogoUrl(iata)+'" '+
+    'onload="__airlineLogo(this,true)" onerror="__airlineLogo(this,false)">'+
+    badge+'</span>';
+}
 function distHomeMi(lat,lon){
   var r=Math.PI/180,dLat=(lat-40.0456)*r,dLon=(lon+86.0086)*r;
   var a=Math.sin(dLat/2)*Math.sin(dLat/2)+
@@ -830,6 +878,7 @@ function lookupRoute(cs){
     var fr=j&&j.response&&j.response.flightroute;
     routeCache[cs]=fr?{
       airline:(fr.airline&&fr.airline.name)||'',
+      airlineIata:(fr.airline&&(fr.airline.iata||fr.airline.iata_code))||'',
       from:(fr.origin&&(fr.origin.iata_code||fr.origin.icao_code))||'',
       fromCity:(fr.origin&&fr.origin.municipality)||'',
       to:(fr.destination&&(fr.destination.iata_code||fr.destination.icao_code))||'',
@@ -858,13 +907,12 @@ function renderFlap(){
   top.forEach(function(t){lookupRoute(t.row[2]);});
   var cur=top[flapIndex%top.length],v=cur.row,cs=v[2];
   var route=routeCache[cs],prefix=cs.slice(0,3);
-  var colors=AIRLINE_COLORS[prefix];
-  var badge=colors?'<span class="airline-badge" style="background:'+colors[0]+
-    ';color:'+colors[1]+'">'+prefix+'</span>':'';
+  var known=AIRLINE_COLORS[prefix]||airlineIata(prefix,route);
+  var badge=known?airlineBadgeHtml(prefix,route):'';
   var alt=v[4]==='ground'?'GND':(Number.isFinite(v[4])?
     Math.round(v[4]).toLocaleString('en-US')+' FT':'—');
   var cells=[
-    badge+flapChars(colors?cs.slice(3):cs),
+    badge+flapChars(known?cs.slice(3):cs),
     flapChars(route&&route.from?route.from:'—'),
     flapChars(route&&route.to?route.to:'—'),
     flapChars(v[8]||'—'),
@@ -889,7 +937,9 @@ function startFlapCycle(){
 window.KankanFlights={parseAircraft:parseAircraft,altitudeColor:altitudeColor,
   flightLabel:flightLabel,labelPlan:labelPlan,shared:shared,
   closestFlights:closestFlights,distHomeMi:distHomeMi,
-  isAirlineCallsign:isAirlineCallsign,renderFlap:renderFlap};
+  isAirlineCallsign:isAirlineCallsign,renderFlap:renderFlap,
+  airlineIata:airlineIata,airlineLogoUrl:airlineLogoUrl,
+  airlineBadgeHtml:airlineBadgeHtml};
 layoutMap();startFlapCycle();
 var resizeTimer=null;
 window.addEventListener('resize',function(){
@@ -947,12 +997,14 @@ function player(){
     var j;
     try{j=JSON.parse(s);}catch(e){throw new Error('Spotify sent unreadable data');}
     if(j.error==='Connect Spotify'){
+      document.getElementById('connectbtn').style.display='';
       KankanCore.setSpotifyStatus('Not connected');
       statusEl.textContent=(window.KankanData&&KankanData.status())||'Connect Spotify';
       render({});
       return;
     }
     if(j.error)throw new Error('Spotify request failed');
+    document.getElementById('connectbtn').style.display='none';
     KankanCore.setSpotifyStatus(j.device&&j.device.name?('Connected • '+j.device.name):'Connected');
     statusEl.textContent=(j.device&&j.device.name)||(window.KankanData&&KankanData.status())||'';
     render(j);
@@ -1324,7 +1376,7 @@ function render(){
   body.innerHTML=
     '<p class="small">Dashboard version '+KankanCore.version+' • Spotify: '+esc(KankanCore.getSpotifyStatus())+'</p>'+
     (window.KankanRingDiag?'<p class="small">'+esc(window.KankanRingDiag())+'</p>':'')+
-    '<p class="small">Map © OpenStreetMap contributors © CARTO • Aircraft adsb.lol / adsb.fi • Routes adsbdb.com • Radar NOAA/NWS KIND</p>'+
+    '<p class="small">Map Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors • Aircraft adsb.lol / adsb.fi • Routes adsbdb.com • Radar NOAA/NWS KIND</p>'+
     '<table><tr><th>Component</th><th>Status</th><th>Last successful refresh</th><th>Last error</th></tr>'+rows+'</table>';
 }
 window.toggleDiagnostics=function(){
@@ -1600,15 +1652,25 @@ document.addEventListener('keydown',function(e){
 var BACKOFF_MS=[1000,2000,5000,10000,30000];
 var AUTH_BACKOFF_MS=60000;
 var SESSION_CAP_MS=9*60*1000;
-var STALL_MS=5000;
+var STALL_MS=15000;
+var GRACE_MS=20000;
 function backoffDelay(failures,authFailures,rand){
   if(authFailures>=3)return AUTH_BACKOFF_MS;
   var base=BACKOFF_MS[Math.min(Math.max(failures,0),BACKOFF_MS.length-1)];
   var r=(typeof rand==='number')?rand:Math.random();
   return Math.round(base*(0.85+r*0.3));
 }
-window.KankanRing={backoffDelay:backoffDelay,BACKOFF_MS:BACKOFF_MS,
-  AUTH_BACKOFF_MS:AUTH_BACKOFF_MS,SESSION_CAP_MS:SESSION_CAP_MS,STALL_MS:STALL_MS};
+/* Stall = no decoded-frame/byte progress AND no currentTime advance for
+   STALL_MS, only after a GRACE_MS window following (re)connect so Ring
+   keyframe gaps and slow first frames never loop restarts. A paused
+   element is NOT a stall: the watchdog re-plays it instead. */
+function stallDecision(now,liveSince,lastProgressAt){
+  if(!liveSince||now-liveSince<GRACE_MS)return false;
+  return now-lastProgressAt>STALL_MS;
+}
+window.KankanRing={backoffDelay:backoffDelay,stallDecision:stallDecision,
+  BACKOFF_MS:BACKOFF_MS,AUTH_BACKOFF_MS:AUTH_BACKOFF_MS,
+  SESSION_CAP_MS:SESSION_CAP_MS,STALL_MS:STALL_MS,GRACE_MS:GRACE_MS};
 if(typeof document==='undefined'||!document.getElementById)return;
 var panel=document.getElementById('ringpanel');
 if(!panel)return;
@@ -1626,6 +1688,7 @@ var deviceName='Front door';
 var pc=null,offerSent=false,remoteSet=false,iceQueue=[];
 var failures=0,authFailures=0,reconnects=0,sessionStartedAt=0;
 var lastFrameAt=0,lastVideoTime=-1,disconnectedSince=0;
+var liveSince=0,framesDecoded=0,bytesReceived=0,statsBusy=false;
 var restartTimer=null,watchdog=null,starting=false,stopped=false;
 var lastError='',lastSnapshotAt=0,fullscreen=false;
 
@@ -1677,6 +1740,9 @@ window.KankanRingDiag=function(){
   return 'Ring: '+deviceName+' · '+state+
     ' · session '+(sessionStartedAt?Math.floor((Date.now()-sessionStartedAt)/1000)+'s':'—')+
     ' · reconnects '+reconnects+
+    ' · frames '+framesDecoded+
+    ' · last frame '+(lastFrameAt?Math.floor((Date.now()-lastFrameAt)/1000)+'s ago':'—')+
+    (video.paused?' · PAUSED':'')+
     (lastError?' · last error: '+lastError:'');
 };
 
@@ -1691,6 +1757,34 @@ function refreshSnapshot(){
   }).catch(function(){/* placeholder is best-effort */});
 }
 
+function ensurePlaying(){
+  video.removeAttribute('controls');
+  video.muted=!fullscreen;
+  try{video.playsInline=true;}catch(e){}
+  if(video.paused&&video.srcObject){
+    var p=video.play();if(p&&p.catch)p.catch(function(){});
+  }
+}
+video.addEventListener('loadedmetadata',ensurePlaying);
+video.addEventListener('canplay',ensurePlaying);
+function pollStats(){
+  if(!pc||statsBusy||!pc.getStats)return;
+  statsBusy=true;
+  pc.getStats().then(function(report){
+    statsBusy=false;
+    report.forEach(function(r){
+      if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video')){
+        var f=r.framesDecoded||0,b=r.bytesReceived||0;
+        if(f>framesDecoded||b>bytesReceived){
+          if(f>0){failures=0;authFailures=0;}
+          framesDecoded=Math.max(framesDecoded,f);
+          bytesReceived=Math.max(bytesReceived,b);
+          lastFrameAt=Date.now();
+        }
+      }
+    });
+  }).catch(function(){statsBusy=false;});
+}
 function closePeer(){
   if(pc){try{pc.close();}catch(e){}pc=null;}
   offerSent=false;remoteSet=false;iceQueue=[];
@@ -1730,8 +1824,7 @@ function startLive(){
     if(ev.streams&&ev.streams[0]&&video.srcObject!==ev.streams[0]){
       video.srcObject=ev.streams[0];
     }
-    video.muted=!fullscreen;
-    var p=video.play();if(p&&p.catch)p.catch(function(){});
+    ensurePlaying();
   };
   pc.onicecandidate=function(ev){
     if(!ev.candidate)return;
@@ -1766,6 +1859,7 @@ function startLive(){
     if(status&&status.deviceName)deviceName=status.deviceName;
     sessionStartedAt=Date.now();
     lastFrameAt=Date.now();lastVideoTime=-1;
+    liveSince=0;framesDecoded=0;bytesReceived=0;
     sendSignal({type:'offer',sdp:offerSdp});
     offerSent=true;
     iceQueue.forEach(sendSignal);iceQueue=[];
@@ -1792,8 +1886,8 @@ window.__kankanRingSignal=function(json){
   if(msg.method==='sdp'&&pc&&body.sdp){
     pc.setRemoteDescription({type:'answer',sdp:body.sdp}).then(function(){
       remoteSet=true;
-      failures=0;authFailures=0;
-      setState('live','');
+      liveSince=Date.now();lastFrameAt=Date.now();
+      setState('live','');ensurePlaying();
     }).catch(function(){
       scheduleRestart('Ring video negotiation failed');
     });
@@ -1835,11 +1929,13 @@ function showPicker(devices){
 watchdog=setInterval(function(){
   timeEl.textContent=fmtClock();
   if(state==='live'){
+    pollStats();
+    if(video.paused)ensurePlaying();
     if(video.currentTime!==lastVideoTime){
       lastVideoTime=video.currentTime;lastFrameAt=Date.now();
     }
-    if(Date.now()-lastFrameAt>STALL_MS){
-      scheduleRestart('Ring video stalled');return;
+    if(stallDecision(Date.now(),liveSince,lastFrameAt)){
+      scheduleRestart('Ring video stalled (frames '+framesDecoded+')');return;
     }
     if(sessionStartedAt&&Date.now()-sessionStartedAt>SESSION_CAP_MS){
       scheduleRestart('');return;

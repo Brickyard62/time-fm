@@ -69,7 +69,7 @@ check('layout containment CSS (minmax grid, shrinkable header)',
 check('radar darkened, cropped in wrapper, home dot marked (v1.4)',
   html.includes('filter:invert(.92) hue-rotate(180deg)') &&
   html.includes('id="radarwrap"') && html.includes('id="radarhome"'));
-check('dashboard version 1.5.0', html.includes("VERSION='1.5.0'"));
+check('dashboard version 1.5.1', html.includes("VERSION='1.5.1'"));
 check('diagnostics overlay present', html.includes('id="diagnostics"') && html.includes('id="diagbtn"'));
 check('pairing overlay present', html.includes('id="pairing"') && html.includes('id="pairqr"'));
 check('pairing QR fits TV viewport (vh-capped canvas, contained overlay)',
@@ -83,10 +83,17 @@ check('no leftover JARVIS cyan/techno colors', !html.includes('#2ec5ff') &&
   !html.includes('JARVIS'));
 check('no Orbitron / HUD brackets / spinning rings', !html.includes('Orbitron') && html.includes('.panel::before,.panel::after{content:none') && html.includes('#clockwrap::after{content:none'));
 check('wallpaper credit present (public domain)', html.includes('Bonnie Moreland, public domain'));
-check('dark CARTO basemap, attribution in diagnostics not tile (v1.4)',
-  html.includes('basemaps.cartocdn.com') && html.includes('dark_all') &&
-  !html.includes('id="flightattrib"') && html.includes('© CARTO'));
+check('keyless Esri dark basemap, attribution in diagnostics not tile (v1.5.1)',
+  html.includes('server.arcgisonline.com/ArcGIS/rest/services/Canvas/') &&
+  html.includes('World_Dark_Gray_Base') && html.includes('World_Dark_Gray_Reference') &&
+  html.includes("'/MapServer/tile/'+z+'/'+ty+'/'+tx") &&
+  !html.includes('basemaps.cartocdn.com') &&
+  !html.includes('id="flightattrib"') && html.includes('Tiles © Esri'));
 check('uniform-scale map (no aspect distortion)', html.includes('preserveAspectRatio') && html.includes('viewW'));
+check('Spotify album art large + capped (v1.5.1)', html.includes('#art{width:min(66%,26vh)') && html.includes('aspect-ratio:1/1'));
+check('Connect Spotify hidden while connected (v1.5.1)',
+  html.includes("getElementById('connectbtn').style.display='none'") &&
+  html.includes("getElementById('connectbtn').style.display=''"));
 check('high/low prominent in header + forecast', html.includes('class="hilo"') && html.includes("' H '+") && html.includes("'° / L '"));
 check('last-known-good persisted to localStorage', html.includes('localStorage') && html.includes('cacheSave') && html.includes('cacheLoad'));
 check('persist/restore wired for 8 components (IND board removed v1.4)',
@@ -94,7 +101,7 @@ check('persist/restore wired for 8 components (IND board removed v1.4)',
   (html.match(/restore:function/g) || []).length === 8);
 const gradle = fs.readFileSync(path.join(__dirname, '..', 'app/build.gradle'), 'utf8');
 check('buildToolsVersion pinned 35.0.0', gradle.includes('buildToolsVersion = "35.0.0"'));
-check('versionCode 8 / versionName 1.5.0', gradle.includes('versionCode 8') && gradle.includes("versionName '1.5.0'"));
+check('versionCode 9 / versionName 1.5.1', gradle.includes('versionCode 9') && gradle.includes("versionName '1.5.1'"));
 const assetsDir = path.join(__dirname, '..', 'app/src/main/assets');
 const wallpaper = fs.readFileSync(path.join(assetsDir, 'wallpaper.jpg'));
 check('wallpaper.jpg is a sane JPEG', wallpaper[0] === 0xFF && wallpaper[1] === 0xD8 && wallpaper.length > 50000 && wallpaper.length < 1000000);
@@ -489,6 +496,33 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     html.includes('api.adsbdb.com/v0/callsign/') && html.includes('flapflip') &&
     html.includes('},8000)'));
   check('native allowlist includes api.adsbdb.com', java.includes('api.adsbdb.com'));
+  // v1.5.1 airline logos: ICAO->IATA map, Kiwi CDN, badge fallback
+  check('airline IATA mapping (majors, cargo, regionals)',
+    KF.airlineIata('AAL') === 'AA' && KF.airlineIata('DAL') === 'DL' &&
+    KF.airlineIata('UAL') === 'UA' && KF.airlineIata('SWA') === 'WN' &&
+    KF.airlineIata('FDX') === 'FX' && KF.airlineIata('UPS') === '5X' &&
+    KF.airlineIata('RPA') === 'YX' && KF.airlineIata('ENY') === 'MQ' &&
+    KF.airlineIata('SKW') === 'OO' && KF.airlineIata('JIA') === 'OH' &&
+    KF.airlineIata('FFT') === 'F9' && KF.airlineIata('NKS') === 'NK' &&
+    KF.airlineIata('ASA') === 'AS' && KF.airlineIata('JBU') === 'B6' &&
+    KF.airlineIata('ACA') === 'AC' && KF.airlineIata('BAW') === 'BA' &&
+    KF.airlineIata('DLH') === 'LH' && KF.airlineIata('GTI') === '5Y');
+  check('airline IATA falls back to adsbdb airline iata, else empty',
+    KF.airlineIata('XYZ', { airlineIata: 'ZZ' }) === 'ZZ' &&
+    KF.airlineIata('XYZ', { airlineIata: 'bad!' }) === '' &&
+    KF.airlineIata('XYZ') === '' && KF.airlineIata('N62') === '');
+  check('airline logo URL is keyless Kiwi CDN pattern',
+    KF.airlineLogoUrl('AA') === 'https://images.kiwi.com/airlines/64x64/AA.png');
+  check('logo html: img with onerror fallback to colored badge',
+    (() => { const h = KF.airlineBadgeHtml('FDX');
+      return h.includes('images.kiwi.com/airlines/64x64/FX.png') &&
+        h.includes('onerror="__airlineLogo(this,false)"') &&
+        h.includes('class="airline-badge"') && h.includes('>FDX<'); })());
+  check('unmapped airline gets badge only, no broken img',
+    (() => { const h = KF.airlineBadgeHtml('XYZ');
+      return !h.includes('<img') && h.includes('>XYZ<'); })());
+  check('logo is plain WebView img, native allowlist untouched',
+    !java.includes('images.kiwi.com') && html.includes('.airline-logo img'));
 
   // News: RSS fixture parse, merge/dedupe, relative time, rotation
   function fakeDoc(items) {
@@ -630,7 +664,9 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     html.includes("/ring?pair=") && !html.includes('/ring-pair/'));
   check('Ring WebRTC: recvonly, watchdog, proactive restart, backoff',
     html.includes("addTransceiver('video',{direction:'recvonly'})") &&
-    html.includes('SESSION_CAP_MS=9*60*1000') && html.includes('STALL_MS=5000') &&
+    html.includes('SESSION_CAP_MS=9*60*1000') && html.includes('STALL_MS=15000') &&
+    html.includes('GRACE_MS=20000') && html.includes('getStats') &&
+    html.includes('framesDecoded') && html.includes('ensurePlaying') &&
     html.includes('__kankanRingSignal') && html.includes('__kankanRingState'));
   check('Ring token never in page JS / diagnostics',
     !html.includes('ring_refresh') && !html.includes('refreshToken') &&
@@ -660,6 +696,11 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     KR.backoffDelay(0, 0, 0.5) === 1000 && KR.backoffDelay(1, 0, 0.5) === 2000 &&
     KR.backoffDelay(2, 0, 0.5) === 5000 && KR.backoffDelay(3, 0, 0.5) === 10000 &&
     KR.backoffDelay(9, 0, 0.5) === 30000);
+  check('ring stall: grace period after connect, then 15s no-progress',
+    KR.stallDecision(10000, 0, 0) === false &&
+    KR.stallDecision(30000, 20000, 20000) === false &&
+    KR.stallDecision(40000, 1000, 20000) === true &&
+    KR.stallDecision(34000, 1000, 20000) === false);
   check('ring auth failures slow to 60s after 3',
     KR.backoffDelay(0, 3, 0.5) === 60000 && KR.backoffDelay(0, 2, 0.5) === 1000);
 
