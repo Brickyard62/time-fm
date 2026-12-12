@@ -69,7 +69,7 @@ check('layout containment CSS (minmax grid, shrinkable header)',
 check('radar darkened, cropped in wrapper, home dot marked (v1.4)',
   html.includes('filter:invert(.92) hue-rotate(180deg)') &&
   html.includes('id="radarwrap"') && html.includes('id="radarhome"'));
-check('dashboard version 1.5.1', html.includes("VERSION='1.5.1'"));
+check('dashboard version 1.5.2', html.includes("VERSION='1.5.2'"));
 check('diagnostics overlay present', html.includes('id="diagnostics"') && html.includes('id="diagbtn"'));
 check('pairing overlay present', html.includes('id="pairing"') && html.includes('id="pairqr"'));
 check('pairing QR fits TV viewport (vh-capped canvas, contained overlay)',
@@ -101,7 +101,7 @@ check('persist/restore wired for 8 components (IND board removed v1.4)',
   (html.match(/restore:function/g) || []).length === 8);
 const gradle = fs.readFileSync(path.join(__dirname, '..', 'app/build.gradle'), 'utf8');
 check('buildToolsVersion pinned 35.0.0', gradle.includes('buildToolsVersion = "35.0.0"'));
-check('versionCode 9 / versionName 1.5.1', gradle.includes('versionCode 9') && gradle.includes("versionName '1.5.1'"));
+check('versionCode 10 / versionName 1.5.2', gradle.includes('versionCode 10') && gradle.includes("versionName '1.5.2'"));
 const assetsDir = path.join(__dirname, '..', 'app/src/main/assets');
 const wallpaper = fs.readFileSync(path.join(assetsDir, 'wallpaper.jpg'));
 check('wallpaper.jpg is a sane JPEG', wallpaper[0] === 0xFF && wallpaper[1] === 0xD8 && wallpaper.length > 50000 && wallpaper.length < 1000000);
@@ -662,8 +662,13 @@ check('version is set', typeof core.version === 'string' && core.version.length 
   check('Ring pairing overlay + QR', html.includes('id="ringpairing"') &&
     html.includes('id="ringpairqr"') && html.includes('startRingPairing') &&
     html.includes("/ring?pair=") && !html.includes('/ring-pair/'));
-  check('Ring WebRTC: recvonly, watchdog, proactive restart, backoff',
-    html.includes("addTransceiver('video',{direction:'recvonly'})") &&
+  check('Ring WebRTC: werift layout (audio sendrecv first, video recvonly), watchdog, backoff',
+    html.indexOf("direction:'sendrecv'") < html.indexOf("addTransceiver('video',{direction:'recvonly'})") &&
+    html.includes("bundlePolicy:'max-compat'") &&
+    html.includes('stun.kinesisvideo.us-east-1.amazonaws.com:443') &&
+    html.includes('setCodecPreferences') && html.includes('fixAnswerSdp') &&
+    html.includes('remoteIceQueue') && html.includes('new MediaStream()') &&
+    html.includes('candidate-pair') && html.includes('iceState') &&
     html.includes('SESSION_CAP_MS=9*60*1000') && html.includes('STALL_MS=15000') &&
     html.includes('GRACE_MS=20000') && html.includes('getStats') &&
     html.includes('framesDecoded') && html.includes('ensurePlaying') &&
@@ -701,6 +706,11 @@ check('version is set', typeof core.version === 'string' && core.version.length 
     KR.stallDecision(30000, 20000, 20000) === false &&
     KR.stallDecision(40000, 1000, 20000) === true &&
     KR.stallDecision(34000, 1000, 20000) === false);
+  check('ring answer SDP fix: video sendrecv->sendonly, audio untouched',
+    KR.fixAnswerSdp('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n' +
+      'm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=sendrecv\r\n') ===
+      'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n' +
+      'm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=sendonly\r\n\r\n');
   check('ring auth failures slow to 60s after 3',
     KR.backoffDelay(0, 3, 0.5) === 60000 && KR.backoffDelay(0, 2, 0.5) === 1000);
 

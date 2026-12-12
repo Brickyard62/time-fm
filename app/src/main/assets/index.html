@@ -388,7 +388,7 @@ body.ring-full-active footer,body.ring-full-active #newsboard{visibility:hidden}
    Network calls never block the page: the native bridge is callback-based. */
 (function(){
 'use strict';
-var VERSION='1.5.1';
+var VERSION='1.5.2';
 var seq=0,pending={};
 window.__kankanCallback=function(id,ok,payload){
   var p=pending[id];if(!p)return;delete pending[id];clearTimeout(p.timer);
@@ -1668,7 +1668,19 @@ function stallDecision(now,liveSince,lastProgressAt){
   if(!liveSince||now-liveSince<GRACE_MS)return false;
   return now-lastProgressAt>STALL_MS;
 }
-window.KankanRing={backoffDelay:backoffDelay,stallDecision:stallDecision,
+/* Ring's answer marks the video m-line a=sendrecv even though we offer
+   recvonly (known malformed-answer issue; strict Chromium rejects it,
+   older WebView accepts but may never deliver media). Normalize the
+   video direction to sendonly; audio stays sendrecv (we offer it). */
+function fixAnswerSdp(sdp){
+  var lines=String(sdp||'').split(/\r\n|\n/),inVideo=false;
+  for(var i=0;i<lines.length;i++){
+    if(lines[i].indexOf('m=')===0)inVideo=lines[i].indexOf('m=video')===0;
+    else if(inVideo&&lines[i].trim()==='a=sendrecv')lines[i]='a=sendonly';
+  }
+  return lines.join('\r\n')+'\r\n';
+}
+window.KankanRing={backoffDelay:backoffDelay,stallDecision:stallDecision,fixAnswerSdp:fixAnswerSdp,
   BACKOFF_MS:BACKOFF_MS,AUTH_BACKOFF_MS:AUTH_BACKOFF_MS,
   SESSION_CAP_MS:SESSION_CAP_MS,STALL_MS:STALL_MS,GRACE_MS:GRACE_MS};
 if(typeof document==='undefined'||!document.getElementById)return;
@@ -1685,7 +1697,8 @@ var video=document.getElementById('ringvideo'),
 
 var state='connecting'; /* unpaired|connecting|live|reconnecting|error|picker */
 var deviceName='Front door';
-var pc=null,offerSent=false,remoteSet=false,iceQueue=[];
+var pc=null,offerSent=false,remoteSet=false,iceQueue=[],remoteIceQueue=[];
+var iceState='new',connState='new',pairInfo='',silentAudio=null,ownStream=null;
 var failures=0,authFailures=0,reconnects=0,sessionStartedAt=0;
 var lastFrameAt=0,lastVideoTime=-1,disconnectedSince=0;
 var liveSince=0,framesDecoded=0,bytesReceived=0,statsBusy=false;
@@ -1740,7 +1753,8 @@ window.KankanRingDiag=function(){
   return 'Ring: '+deviceName+' · '+state+
     ' · session '+(sessionStartedAt?Math.floor((Date.now()-sessionStartedAt)/1000)+'s':'—')+
     ' · reconnects '+reconnects+
-    ' · frames '+framesDecoded+
+    ' · frames '+framesDecoded+' · bytes '+bytesReceived+
+    ' · ice '+iceState+'/'+connState+(pairInfo?' · pair '+pairInfo:'')+
     ' · last frame '+(lastFrameAt?Math.floor((Date.now()-lastFrameAt)/1000)+'s ago':'—')+
     (video.paused?' · PAUSED':'')+
     (lastError?' · last error: '+lastError:'');
@@ -1772,7 +1786,13 @@ function pollStats(){
   statsBusy=true;
   pc.getStats().then(function(report){
     statsBusy=false;
+    var byId={};report.forEach(function(r){byId[r.id]=r;});
     report.forEach(function(r){
+      if(r.type==='candidate-pair'&&(r.nominated||r.state==='succeeded')){
+        var lc=byId[r.localCandidateId],rc=byId[r.remoteCandidateId];
+        pairInfo=((lc&&lc.candidateType)||'?')+'/'+((rc&&rc.candidateType)||'?')+
+          ' '+(r.state||'');
+      }
       if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video')){
         var f=r.framesDecoded||0,b=r.bytesReceived||0;
         if(f>framesDecoded||b>bytesReceived){
@@ -1787,7 +1807,10 @@ function pollStats(){
 }
 function closePeer(){
   if(pc){try{pc.close();}catch(e){}pc=null;}
-  offerSent=false;remoteSet=false;iceQueue=[];
+  if(silentAudio){try{silentAudio.track.stop();}catch(e){}
+    try{silentAudio.ctx.close();}catch(e){}silentAudio=null;}
+  ownStream=null;iceState='new';connState='new';pairInfo='';
+  offerSent=false;remoteSet=false;iceQueue=[];remoteIceQueue=[];
   disconnectedSince=0;
 }
 function scheduleRestart(reason,isAuth){
@@ -1815,17 +1838,56 @@ function startLive(){
   setState(failures?'reconnecting':'connecting','');
   refreshSnapshot();
   closePeer();
-  pc=new RTCPeerConnection({iceServers:[
+  /* Mirror ring-client-api's WeriftPeerConnection: audio m-line FIRST
+     (sendrecv, return-audio track), video recvonly second, separate
+     transports per m-line (werift bundlePolicy:'disable'; browser
+     equivalent max-compat), Kinesis+Google STUN, no TURN. Ring's stack
+     appears to assume this layout: with video-first/max-bundle it
+     answered but never sent media and ended the session ~20s. */
+  pc=new RTCPeerConnection({bundlePolicy:'max-compat',
+    iceTransportPolicy:'all',iceServers:[
+    {urls:'stun:stun.kinesisvideo.us-east-1.amazonaws.com:443'},
+    {urls:'stun:stun.kinesisvideo.us-east-2.amazonaws.com:443'},
+    {urls:'stun:stun.kinesisvideo.us-west-2.amazonaws.com:443'},
     {urls:'stun:stun.l.google.com:19302'},
     {urls:'stun:stun1.l.google.com:19302'}]});
-  pc.addTransceiver('video',{direction:'recvonly'});
-  pc.addTransceiver('audio',{direction:'recvonly'});
-  pc.ontrack=function(ev){
-    if(ev.streams&&ev.streams[0]&&video.srcObject!==ev.streams[0]){
-      video.srcObject=ev.streams[0];
+  var audioTrack=null;
+  try{ /* silent return-audio track, like werift's MediaStreamTrack */
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(AC){var ctx=new AC(),dest=ctx.createMediaStreamDestination(),
+      osc=ctx.createOscillator(),gain=ctx.createGain();
+      gain.gain.value=0;osc.connect(gain);gain.connect(dest);osc.start();
+      audioTrack=dest.stream.getAudioTracks()[0];
+      silentAudio={ctx:ctx,track:audioTrack};}
+  }catch(e){audioTrack=null;}
+  var audioTx=audioTrack
+    ?pc.addTransceiver(audioTrack,{direction:'sendrecv'})
+    :pc.addTransceiver('audio',{direction:'sendrecv'});
+  var videoTx=pc.addTransceiver('video',{direction:'recvonly'});
+  try{ /* restrict to werift's codec set: opus/PCMU, H264+rtx */
+    if(window.RTCRtpReceiver&&RTCRtpReceiver.getCapabilities){
+      var ac=RTCRtpReceiver.getCapabilities('audio');
+      if(ac&&audioTx.setCodecPreferences)audioTx.setCodecPreferences(
+        ac.codecs.filter(function(c){
+          return /opus|PCMU/i.test(c.mimeType);}));
+      var vc=RTCRtpReceiver.getCapabilities('video');
+      if(vc&&videoTx.setCodecPreferences)videoTx.setCodecPreferences(
+        vc.codecs.filter(function(c){
+          return /H264|rtx/i.test(c.mimeType)&&
+            (!c.sdpFmtpLine||/packetization-mode=1/.test(c.sdpFmtpLine)||
+             /rtx/i.test(c.mimeType));}));
     }
+  }catch(e){/* codec prefs are best-effort */}
+  pc.ontrack=function(ev){
+    /* Ring's answer may carry no msid stream: build our own. */
+    if(!ownStream)ownStream=new MediaStream();
+    if(ev.track&&ownStream.getTracks().indexOf(ev.track)<0)
+      ownStream.addTrack(ev.track);
+    if(video.srcObject!==ownStream)video.srcObject=ownStream;
     ensurePlaying();
   };
+  pc.oniceconnectionstatechange=function(){
+    if(pc)iceState=pc.iceConnectionState;};
   pc.onicecandidate=function(ev){
     if(!ev.candidate)return;
     var cand={type:'ice',candidate:ev.candidate.candidate,
@@ -1834,6 +1896,7 @@ function startLive(){
   };
   pc.onconnectionstatechange=function(){
     if(!pc)return;
+    connState=pc.connectionState;
     if(pc.connectionState==='failed'||pc.connectionState==='closed'){
       if(!starting)scheduleRestart('Ring connection lost');
     }else if(pc.connectionState==='disconnected'){
@@ -1884,16 +1947,21 @@ window.__kankanRingSignal=function(json){
   try{msg=JSON.parse(json);}catch(e){return;}
   var body=msg.body||{};
   if(msg.method==='sdp'&&pc&&body.sdp){
-    pc.setRemoteDescription({type:'answer',sdp:body.sdp}).then(function(){
+    pc.setRemoteDescription({type:'answer',sdp:fixAnswerSdp(body.sdp)}).then(function(){
       remoteSet=true;
+      remoteIceQueue.forEach(function(c){
+        pc.addIceCandidate(c).catch(function(){});});
+      remoteIceQueue=[];
       liveSince=Date.now();lastFrameAt=Date.now();
       setState('live','');ensurePlaying();
     }).catch(function(){
       scheduleRestart('Ring video negotiation failed');
     });
   }else if(msg.method==='ice'&&pc&&body.ice){
-    pc.addIceCandidate({candidate:body.ice,
-      sdpMLineIndex:body.mlineindex||0}).catch(function(){});
+    var cand={candidate:body.ice,sdpMLineIndex:body.mlineindex||0};
+    /* Candidates before the answer would throw and be lost: queue. */
+    if(remoteSet)pc.addIceCandidate(cand).catch(function(){});
+    else remoteIceQueue.push(cand);
   }else if(msg.method==='close'){
     if(!starting&&state!=='unpaired')scheduleRestart('Ring session ended');
   }
